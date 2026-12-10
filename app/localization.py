@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 
+TRAVEL_NOT_SENT = "/travel skipped. Check the leader's chat."
+
 TRANSLATIONS = {
     "fr": {
         "settings": "PARAMÈTRES",
@@ -28,6 +30,7 @@ TRANSLATIONS = {
         "input_prompt": "CLAVIER, SOURIS OU MOLETTE…",
         "offline": "{player} hors ligne",
         "no_window": "AUCUNE FENÊTRE",
+        "travel_not_sent": TRAVEL_NOT_SENT,
         "replication_no_target": "RÉPLICATION ACTIVÉE · AUCUNE CIBLE",
         "replication_targets": "RÉPLICATION ACTIVÉE · {count} CIBLES",
         "replication_disabled": "RÉPLICATION DÉSACTIVÉE",
@@ -75,6 +78,7 @@ TRANSLATIONS = {
         "input_prompt": "KEYBOARD, MOUSE, OR WHEEL…",
         "offline": "{player} offline",
         "no_window": "NO WINDOW",
+        "travel_not_sent": TRAVEL_NOT_SENT,
         "replication_no_target": "REPLICATION ENABLED · NO TARGET",
         "replication_targets": "REPLICATION ENABLED · {count} TARGETS",
         "replication_disabled": "REPLICATION DISABLED",

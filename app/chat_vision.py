@@ -10,6 +10,7 @@ import argparse
 import ctypes
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from ctypes import wintypes
@@ -17,6 +18,8 @@ from ctypes import wintypes
 import cv2
 import mss
 import numpy as np
+
+from travel_clipboard import parse_travel_command
 
 __all__ = [
     "Detection",
@@ -29,6 +32,7 @@ __all__ = [
     "execute_chat_command",
     "execute_chat_command_on_window",
     "execute_chat_commands_on_window",
+    "execute_travel_if_chat_empty",
     "find_unique_window",
     "get_client_geometry",
     "list_matching_windows",
@@ -411,10 +415,15 @@ def click_and_type(screen_x: int, screen_y: int, text: str, send: bool) -> None:
         send_inputs(keyboard_event(VK_RETURN), keyboard_event(VK_RETURN, key_up=True))
 
 
+def window_at_screen_point(screen_x: int, screen_y: int) -> int:
+    """Return the top-level window that would receive input at this point."""
+    hit = user32.WindowFromPoint(wintypes.POINT(screen_x, screen_y))
+    return int(user32.GetAncestor(hit, GA_ROOT) or 0) if hit else 0
+
+
 def window_owns_screen_point(hwnd: int, screen_x: int, screen_y: int) -> bool:
     """Resolve the actual mouse target, including child controls and overlays."""
-    hit = user32.WindowFromPoint(wintypes.POINT(screen_x, screen_y))
-    return bool(hit and user32.GetAncestor(hit, GA_ROOT) == hwnd)
+    return bool(hwnd) and window_at_screen_point(screen_x, screen_y) == hwnd
 
 
 def click_screen(screen_x: int, screen_y: int) -> None:
@@ -497,6 +506,233 @@ def capture_window(
             screen.grab({"left": left, "top": top, "width": width, "height": height})
         )
         return pixels[:, :, :3].copy(), left, top
+
+
+@dataclass(frozen=True)
+class _TravelField:
+    bounds: tuple[int, int, int, int]
+    focused: bool
+    ink: np.ndarray
+
+    def caret_at_start(self) -> bool:
+        rows, cols = np.nonzero(self.ink)
+        if not len(cols):
+            return False
+        _, top, _, bottom = self.bounds
+        height = bottom - top
+        width = int(np.ptp(cols)) + 1
+        length = int(np.ptp(rows)) + 1
+        # The input's left padding scales with the height of the chat bar.
+        caret_x = int(cols.min()) + 2
+        return (
+            self.focused and abs(caret_x - 0.36 * height) <= max(1.0, 0.045 * height)
+            and width <= max(2, round(height * 0.09))
+            and height * 0.4 <= length <= height * 0.82
+            and len(rows) >= width * length * 0.85
+        )
+
+    def shows_entry(self, command: str) -> bool:
+        # A nonempty Dofus input shows glyphs on the left and a clear (×)
+        # button on the right. Check both after our stamped input batch.
+        _, top, _, bottom = self.bounds
+        height = bottom - top
+        button_width = height
+        rows, cols = np.nonzero(self.ink[:, :-button_width])
+        clear_rows, clear_cols = np.nonzero(self.ink[:, -button_width:])
+        if not self.focused or not len(cols) or not len(clear_cols):
+            return False
+        return bool(
+            cols.min() < height * 0.6
+            and height * 0.12 * len(command) <= np.ptp(cols) <= height * 0.52 * len(command)
+            and np.ptp(rows) >= height * 0.35
+            and height * 0.15 <= np.ptp(clear_cols) <= height * 0.65
+            and height * 0.15 <= np.ptp(clear_rows) <= height * 0.65
+        )
+
+
+def _travel_field(image: np.ndarray, detection: Detection) -> _TravelField | None:
+    """Find all four edges of the actual edit box next to the chat status light."""
+    x, y = detection.click_x, detection.click_y
+    y0 = max(0, y - 45)
+    gray = cv2.cvtColor(image[y0:y + 46, :detection.anchor_x], cv2.COLOR_BGR2GRAY).astype(np.int16)
+    y -= y0
+    if not (8 <= x < gray.shape[1] - 8 and 5 <= y < gray.shape[0] - 4):
+        return None
+    # A border is brighter than the field immediately inside it, even when
+    # the translucent chat is unfocused. Use the center of the field so a
+    # channel label or a draft at the left cannot impersonate a border.
+    center = np.median(gray[:, x - 6:x + 7], axis=1)
+    tops = np.flatnonzero(center[:y - 2] - center[2:y] > 28)
+    bottoms = np.flatnonzero(center[y + 3:] - center[y + 1:-2] > 28) + y + 3
+    if not len(tops) or not len(bottoms):
+        return None
+    top, bottom = int(tops[-1]), int(bottoms[0])
+    height = bottom - top
+    if not (13 <= height <= 75 and abs((top + bottom) / 2 - y) < height * 0.2):
+        return None
+    line = gray[top] - gray[top + 2] > 22
+    gaps_left = np.flatnonzero(~line[:x])
+    gaps_right = np.flatnonzero(~line[x:])
+    if not line[x] or not len(gaps_left) or not len(gaps_right):
+        return None
+    start, end = int(gaps_left[-1]), x + int(gaps_right[0])
+    if end - start < 4 * height or not 0 < detection.anchor_x - end <= height:
+        return None
+    middle = np.median(gray[y - 2:y + 3], axis=0)
+    # Rounded corners can shorten the top edge by a few pixels.
+    pad = max(2, height // 6)
+    lx = max(0, start - pad)
+    rx = max(0, end - 2)
+    left = lx + int(np.argmax(middle[lx:start + 3]))
+    right = rx + int(np.argmax(middle[rx:min(end + pad + 1, len(middle))]))
+    if min(middle[left] - middle[left + 2], middle[right] - middle[right - 2]) < 22:
+        return None
+    trim = max(2, height // 10)
+    inside = image[y0 + top + trim:y0 + bottom - trim + 1, left + 2:right - 1]
+    # Compare each channel to its local background to catch tiny punctuation,
+    # dim/colored text, text selections and the clear button across the box.
+    background = np.percentile(inside, 15, axis=0)
+    ink = np.max(np.abs(inside.astype(np.int16) - background), axis=2) > 24
+    focused = min(center[top], middle[left], middle[right]) >= 175 and np.median(inside) < 70
+    return _TravelField((left, y0 + top, right, y0 + bottom), bool(focused), ink)
+
+
+class _LastInputInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def _last_input_time() -> int:
+    info = _LastInputInfo(cbSize=ctypes.sizeof(_LastInputInfo))
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return info.dwTime
+
+
+def _send_stamped(events: list[INPUT]) -> int:
+    # GetLastInputInfo reports the timestamp supplied to SendInput. A marker
+    # just before the current tick distinguishes our batch from actual input.
+    stamp = (kernel32.GetTickCount() - 1) & 0xFFFFFFFF
+    for event in events:
+        event.ki.time = stamp
+    send_inputs(*events)
+    return stamp
+
+
+def _travel_keys_down() -> bool:
+    # Mouse buttons, Shift, Ctrl, Alt, both Windows keys and Escape.
+    keys = (0x01, 0x02, 0x04, 0x05, 0x06, 0x10, VK_CONTROL, 0x12, 0x5B, 0x5C, VK_ESCAPE)
+    return any(user32.GetAsyncKeyState(key) & 0x8000 for key in keys)
+
+
+def execute_travel_if_chat_empty(
+    hwnd: int, command: str, *, is_current: Callable[[], bool] | None = None,
+) -> bool:
+    """Submit one travel command only after positively observing an empty edit box."""
+    if parse_travel_command(command) != command:
+        return False
+    path = get_window_process_path(hwnd)
+    if path is None or path.name.casefold() != "dofus.exe":
+        return False
+
+    def current() -> bool:
+        return not escape_pressed() and (is_current is None or is_current())
+
+    # In particular, allow Ctrl+C to finish in the app where the copy occurred.
+    deadline = time.monotonic() + 0.65
+    while _travel_keys_down():
+        if not current() or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+    if not current():
+        return False
+    if user32.GetForegroundWindow() != hwnd:
+        activate_window(hwnd)
+    geometry = get_client_geometry(hwnd)
+    left, top, width, height = geometry
+
+    def safe(detection: Detection | None = None) -> bool:
+        return (
+            current() and user32.GetForegroundWindow() == hwnd and not _travel_keys_down()
+            and get_client_geometry(hwnd) == geometry
+            and (detection is None or window_owns_screen_point(hwnd, left + detection.click_x,
+                                                               top + detection.click_y))
+        )
+
+    with mss.MSS() as screen:
+        monitor = {"left": left, "top": top, "width": width, "height": height}
+
+        def read_field() -> tuple[Detection, _TravelField] | None:
+            if not safe():
+                return None
+            frame = np.asarray(screen.grab(monitor))[:, :, :3]
+            detection = detect_chat_bar(frame)
+            if detection is None or not safe(detection):
+                return None
+            field = _travel_field(frame, detection)
+            return (detection, field) if field is not None else None
+
+        first = read_field()
+        if first is None:
+            return False
+        detection, original = first
+        def same_field() -> _TravelField | None:
+            result = read_field()
+            if result is None:
+                return None
+            observed, field = result
+            if ((observed.click_x, observed.click_y) != (detection.click_x, detection.click_y)
+                    or any(abs(a - b) > 1 for a, b in zip(original.bounds, field.bounds))):
+                return None
+            return field
+
+        focused = original
+        if not original.focused:
+            if not safe(detection):
+                return False
+            click_screen(left + detection.click_x, top + detection.click_y)
+            deadline = time.monotonic() + 0.45
+            while time.monotonic() < deadline:
+                time.sleep(0.03)
+                focused = same_field()
+                if focused is None:
+                    return False
+                if focused.focused:
+                    break
+            else:
+                return False
+        if focused.ink.any() and not focused.caret_at_start():
+            return False
+        if not safe(detection):
+            return False
+        # End exposes trailing spaces and horizontally scrolled drafts. A
+        # blinking or unrecognized caret is never sufficient proof of emptiness.
+        end_key = 0x23
+        stamp = _send_stamped([keyboard_event(end_key), keyboard_event(end_key, key_up=True)])
+        deadline = time.monotonic() + 0.65
+        while time.monotonic() < deadline:
+            time.sleep(0.03)
+            field = same_field()
+            if field is None or not field.focused or _last_input_time() != stamp:
+                return False
+            if field.caret_at_start():
+                break
+            if field.ink.any():
+                return False
+        else:
+            return False
+        if not safe(detection) or _last_input_time() != stamp:
+            return False
+        stamp = _send_stamped(unicode_events(command))
+        deadline = time.monotonic() + 0.35
+        while time.monotonic() < deadline:
+            time.sleep(0.03)
+            field = same_field()
+            if field is None or not field.focused or _last_input_time() != stamp:
+                return False
+            if field.shows_entry(command) and safe(detection) and _last_input_time() == stamp:
+                send_inputs(keyboard_event(VK_RETURN), keyboard_event(VK_RETURN, key_up=True))
+                return True
+    return False
 
 
 def capture_primary_monitor() -> tuple[np.ndarray, int, int]:

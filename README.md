@@ -98,7 +98,7 @@ Le PFX est créé dans le dossier ignoré `certificates`. Ce certificat de déve
 
 Control your Dofus accounts from one compact toolbar designed to sit discreetly beside the game interface. **Dofus MultiCompte Enhancer** handles repetitive setup so you can focus on playing: launch your team, build the group, switch characters, and mirror actions without manually juggling your windows.
 
-### Three features that save time in every session
+### Toolbar features
 
 #### 🚀 1. Auto-connect and automatic invitations
 
@@ -112,11 +112,15 @@ To check the selected launcher and button without starting Dofus, run `python ap
 
 #### 🪞 2. Mirror your actions across every window
 
-Enable replication with your chosen shortcut. Your clicks, proportional positions, mouse buttons, scrolling, and keyboard input are immediately reproduced in the other clients. Press the shortcut again whenever you want to return to individual control.
+Enable replication with your chosen shortcut. The toolbar mirrors clicks, scrolling, and keyboard input across your clients. For a click, it moves the pointer to the corresponding position in each window and gives the game time to register the hover, press, and release. Keep the pointer steady until focus returns to the original window. Press the shortcut again to return to individual control.
 
 #### ⚡ 3. Switch windows with instant visual feedback
 
 Move to the previous or next character with a keyboard key, mouse button, or the wheel. The toolbar highlights your selection before bringing its window forward, so you always know where you are going without searching through the Windows taskbar.
+
+#### 4. Travel with the group leader
+
+With the toolbar running, copy a complete command such as `/travel 21,66` or `/travel -2,-18`. The toolbar finds the configured leader's Dofus window and submits the command if its chat input is empty. If a draft is present or the input cannot be verified, the toolbar skips the command. Copy it again when the field is empty to retry.
 
 ### An interface that stays within reach
 

@@ -29,10 +29,14 @@ from build_version import APP_VERSION
 from chat_vision import (
     activate_window,
     activate_window_fast,
+    execute_travel_if_chat_empty,
     list_windows_by_executable,
+    window_at_screen_point,
+    window_owns_screen_point,
 )
 from localization import INPUT_NAME_EN, LANGUAGE_LABELS, TRANSLATIONS, translate
 from panel_settings import DEFAULT_CONFIG, load_json, load_panel_config, save_json
+from travel_clipboard import TravelClipboard
 from updater import ReleaseInfo, fetch_latest_release, is_newer_release, launch_update
 
 
@@ -56,9 +60,11 @@ PANEL_DIAGNOSTICS_PATH = DATA_DIR / "panel-diagnostics.log"
 MINIMUM_VISIBLE_PROFILES = 2
 WORKFLOW_DONE_PREFIX = "__WORKFLOW_DONE__:"
 CLICK_DRAG_THRESHOLD = 4
-BROADCAST_MOUSE_SOURCE_SETTLE = 0.006
-BROADCAST_MOUSE_TARGET_SETTLE = 0.001
-BROADCAST_MOUSE_DISPATCH_SETTLE = 0.004
+# Allow a 15 FPS client to sample each hover, press and release.
+BROADCAST_CLICK_PHASE = 0.070
+BROADCAST_WHEEL_SOURCE_SETTLE = 0.006
+BROADCAST_WHEEL_TARGET_SETTLE = 0.001
+BROADCAST_WHEEL_DISPATCH_SETTLE = 0.004
 BROADCAST_KEYBOARD_SOURCE_SETTLE = 0.005
 BROADCAST_KEYBOARD_TARGET_SETTLE = 0.001
 
@@ -140,11 +146,10 @@ MONITOR_DEFAULTTONEAREST = 2
 LLKHF_EXTENDED = 0x01
 LLKHF_INJECTED = 0x10
 LLMHF_INJECTED = 0x01
-MK_LBUTTON = 0x0001
-MK_RBUTTON = 0x0002
-MK_MBUTTON = 0x0010
-MK_XBUTTON1 = 0x0020
-MK_XBUTTON2 = 0x0040
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_MOVE_NOCOALESCE = 0x2000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
 MOUSEEVENTF_RIGHTDOWN = 0x0008
@@ -155,6 +160,13 @@ MOUSEEVENTF_XDOWN = 0x0080
 MOUSEEVENTF_XUP = 0x0100
 MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_HWHEEL = 0x1000
+BUTTON_PRESSES = {WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN}
+BUTTON_REPLAY_FLAGS = {
+    WM_LBUTTONUP: (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    WM_RBUTTONUP: (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+    WM_MBUTTONUP: (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    WM_XBUTTONUP: (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP),
+}
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 MODIFIER_KEYS = (
@@ -519,6 +531,19 @@ class BroadcastKeyboardAction:
     scan_code: int
     extended: bool
     modifiers: tuple[int, ...]
+
+
+def move_replay_pointer(x: int, y: int) -> bool:
+    """Deliver an explicit hover event even when overlapping clients share a pixel."""
+    left, top, width, height = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+    if not (left <= x < left + width and top <= y < top + height):
+        return False
+    # Aim at the center of the pixel in Windows' 16-bit virtual desktop space.
+    dx = ((x - left) * 65536 + 32768) // width
+    dy = ((y - top) * 65536 + 32768) // height
+    flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE
+    user32.mouse_event(flags, dx, dy, 0, 0)
+    return True
 
 
 def monitor_work_area(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -1664,12 +1689,15 @@ class DofusPanel:
         self.capture_started_at = 0.0
         self.input_suppressed_until = 0.0
         self.broadcast_enabled = False
+        self.broadcast_presses: dict[str, int] = {}
         self.broadcast_actions: queue.Queue[
             BroadcastMouseAction | BroadcastKeyboardAction | None
         ] = queue.Queue()
         self.broadcast_stop = threading.Event()
         self.broadcast_replay_active = threading.Event()
+        self.game_input_lock = threading.Lock()
         self.broadcast_thread: threading.Thread | None = None
+        self.travel_clipboard = TravelClipboard()
         self.workflow: subprocess.Popen[str] | None = None
         self.workflow_cancel_requested = False
         self.output_queue: queue.Queue[str] = queue.Queue()
@@ -2225,6 +2253,7 @@ class DofusPanel:
 
     def set_broadcast_enabled(self, enabled: bool) -> None:
         self.broadcast_enabled = enabled
+        self.broadcast_presses.clear()
         # Status text indicates the mode without a persistent yellow border that
         # would alter the panel's visual language.
         self.shell.configure(highlightbackground=BORDER)
@@ -2241,13 +2270,64 @@ class DofusPanel:
         self.set_status(message, color)
 
     def broadcast_targets(self) -> tuple[int, list[int]] | None:
-        if not self.broadcast_enabled:
+        if not self.broadcast_enabled or self.broadcast_replay_active.is_set():
             return None
         source = int(user32.GetForegroundWindow() or 0)
         handles = [int(player.handle) for player in self.players if player.handle]
         if source not in handles:
             return None
         return source, [handle for handle in handles if handle != source]
+
+    def travel_leader_handle(self) -> int | None:
+        """Resolve the configured character by its current Dofus client title."""
+        leader = str(self.config_data.get("leader", "")).strip().casefold()
+        if not leader:
+            return None
+        matches = []
+        for handle, title in list_windows_by_executable("Dofus.exe"):
+            character, _, details = title.partition(" - ")
+            if details.strip() and character.strip().casefold() == leader:
+                matches.append(handle)
+        return matches[0] if len(matches) == 1 else None
+
+    def travel_input_busy(self) -> bool:
+        # unfinished_tasks includes actions already dequeued by the replay worker.
+        return bool(
+            self.closing or self.workflow is not None
+            or self.pending_activation_handle is not None
+            or self.capture_input_handler is not None
+            or not self.hotkey_events.empty()
+            or self.broadcast_actions.unfinished_tasks
+        )
+
+    def poll_clipboard_travel(self) -> None:
+        if self.travel_input_busy():
+            self.travel_clipboard.discard_current()
+            return
+        command = self.travel_clipboard.poll()
+        if command is None or not self.game_input_lock.acquire(blocking=False):
+            return
+        try:
+            sequence = self.travel_clipboard.sequence
+            handle = self.travel_leader_handle()
+
+            def is_current() -> bool:
+                return (
+                    not self.travel_input_busy()
+                    and self.travel_clipboard.is_current(sequence)
+                    and self.travel_leader_handle() == handle
+                )
+
+            sent = bool(handle) and is_current() and execute_travel_if_chat_empty(
+                handle, command, is_current=is_current,
+            )
+        except Exception:
+            # A native capture or input failure must leave the panel polling.
+            sent = False
+        finally:
+            self.game_input_lock.release()
+        if not sent:
+            self.set_status(self.t("travel_not_sent"), GOLD)
 
     def start_broadcast_worker(self) -> None:
         """Execute replicated clicks outside the global Windows hook."""
@@ -2256,15 +2336,20 @@ class DofusPanel:
         def worker() -> None:
             while not self.broadcast_stop.is_set():
                 action = self.broadcast_actions.get()
-                if action is None:
-                    break
                 try:
-                    if isinstance(action, BroadcastMouseAction):
-                        self.replay_mouse_action(action)
-                    else:
-                        self.replay_keyboard_action(action)
+                    if action is None:
+                        break
+                    with self.game_input_lock:
+                        if not self.broadcast_enabled:
+                            continue
+                        if isinstance(action, BroadcastMouseAction):
+                            self.replay_mouse_action(action)
+                        else:
+                            self.replay_keyboard_action(action)
                 except Exception as error:
                     self.hotkey_events.put(("broadcast_error", str(error)))
+                finally:
+                    self.broadcast_actions.task_done()
 
         self.broadcast_thread = threading.Thread(
             target=worker, daemon=True, name="dofus-broadcast"
@@ -2273,45 +2358,59 @@ class DofusPanel:
 
     def replay_mouse_action(self, action: BroadcastMouseAction) -> None:
         """Replay a physical click on each client, then restore the source."""
-        # Let Windows deliver the original click to the source window before
-        # rapidly activating secondary windows.
-        time.sleep(BROADCAST_MOUSE_SOURCE_SETTLE)
+        buttons = BUTTON_REPLAY_FLAGS.get(action.message_id)
+        time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_SOURCE_SETTLE)
         original_cursor = POINT()
-        user32.GetCursorPos(ctypes.byref(original_cursor))
+        if (user32.GetForegroundWindow() != action.source
+                or not user32.GetCursorPos(ctypes.byref(original_cursor))):
+            return
+        last_window = action.source
+        pointer = POINT()
+        placed = None
         self.broadcast_replay_active.set()
         try:
             for handle in action.targets:
+                if not self.broadcast_enabled or user32.GetForegroundWindow() != last_window:
+                    break
                 if not user32.IsWindow(handle):
                     continue
                 activate_window_fast(handle)
+                last_window = handle
                 target_rect = wintypes.RECT()
                 if not user32.GetClientRect(handle, ctypes.byref(target_rect)):
                     continue
-                width = max(1, target_rect.right - target_rect.left)
-                height = max(1, target_rect.bottom - target_rect.top)
+                width = target_rect.right - target_rect.left
+                height = target_rect.bottom - target_rect.top
+                if width <= 0 or height <= 0:
+                    continue
                 point = POINT(
                     min(width - 1, round(action.ratio_x * width)),
                     min(height - 1, round(action.ratio_y * height)),
                 )
                 if not user32.ClientToScreen(handle, ctypes.byref(point)):
                     continue
-                user32.SetCursorPos(point.x, point.y)
-                time.sleep(BROADCAST_MOUSE_TARGET_SETTLE)
+                if not window_owns_screen_point(handle, point.x, point.y):
+                    continue
+                if not move_replay_pointer(point.x, point.y):
+                    continue
+                placed = (point.x, point.y)
+                time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_TARGET_SETTLE)
+                if (not self.broadcast_enabled or user32.GetForegroundWindow() != handle
+                        or not user32.GetCursorPos(ctypes.byref(pointer))
+                        or (pointer.x, pointer.y) != placed):
+                    break
+                if not window_owns_screen_point(handle, point.x, point.y):
+                    continue
 
-                if action.message_id == WM_LBUTTONUP:
-                    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-                    user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-                elif action.message_id == WM_RBUTTONUP:
-                    user32.mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
-                    user32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
-                elif action.message_id == WM_MBUTTONUP:
-                    user32.mouse_event(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, 0)
-                    user32.mouse_event(MOUSEEVENTF_MIDDLEUP, 0, 0, 0, 0)
-                elif action.message_id == WM_XBUTTONUP:
-                    button = (action.mouse_data >> 16) & 0xFFFF
-                    user32.mouse_event(MOUSEEVENTF_XDOWN, 0, 0, button, 0)
-                    user32.mouse_event(MOUSEEVENTF_XUP, 0, 0, button, 0)
-                elif action.message_id in (WM_MOUSEWHEEL, WM_MOUSEHWHEEL):
+                if buttons:
+                    down, up = buttons
+                    data = (action.mouse_data >> 16) & 0xFFFF if action.message_id == WM_XBUTTONUP else 0
+                    user32.mouse_event(down, 0, 0, data, 0)
+                    try:
+                        time.sleep(BROADCAST_CLICK_PHASE)
+                    finally:
+                        user32.mouse_event(up, 0, 0, data, 0)
+                else:
                     delta = ctypes.c_short((action.mouse_data >> 16) & 0xFFFF).value
                     flag = (
                         MOUSEEVENTF_WHEEL
@@ -2320,17 +2419,19 @@ class DofusPanel:
                     )
                     user32.mouse_event(flag, 0, 0, ctypes.c_uint32(delta).value, 0)
 
-                # mouse_event queues input asynchronously. Keep this target in
-                # front until Windows has consumed the injected click; switching
-                # back immediately can otherwise deliver the final event to the
-                # source window instead.
-                time.sleep(BROADCAST_MOUSE_DISPATCH_SETTLE)
-
-            if user32.IsWindow(action.source):
-                activate_window_fast(action.source)
+                # The client must consume the release before the next focus change.
+                time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_DISPATCH_SETTLE)
+                if not user32.GetCursorPos(ctypes.byref(pointer)) or (pointer.x, pointer.y) != placed:
+                    break
         finally:
-            user32.SetCursorPos(original_cursor.x, original_cursor.y)
-            self.broadcast_replay_active.clear()
+            try:
+                if user32.GetForegroundWindow() == last_window:
+                    if placed and user32.GetCursorPos(ctypes.byref(pointer)) and (pointer.x, pointer.y) == placed:
+                        user32.SetCursorPos(original_cursor.x, original_cursor.y)
+                    if last_window != action.source and user32.IsWindow(action.source):
+                        activate_window_fast(action.source)
+            finally:
+                self.broadcast_replay_active.clear()
 
     def replay_keyboard_action(self, action: BroadcastKeyboardAction) -> None:
         """Replay a key or key combination on each secondary window."""
@@ -2390,40 +2491,39 @@ class DofusPanel:
         )
 
     def mirror_mouse_event(
-        self, input_name: str | None, message_id: int, screen_x: int, screen_y: int,
-        mouse_data: int, button_state: int,
+        self, input_name: str, message_id: int, screen_x: int, screen_y: int,
+        mouse_data: int,
     ) -> None:
+        # A press on an overlay or during a temporary focus switch must never
+        # turn into another click on the original client when it is released.
+        pressed_window = self.broadcast_presses.pop(input_name, None)
+        if not self.broadcast_enabled or self.broadcast_replay_active.is_set() or self.is_control_input(input_name):
+            return
+        if message_id in BUTTON_PRESSES:
+            self.broadcast_presses[input_name] = window_at_screen_point(screen_x, screen_y)
+            return
         targets = self.broadcast_targets()
-        if targets is None or (input_name is not None and self.is_control_input(input_name)):
+        if targets is None:
             return
         source, target_handles = targets
+        if message_id in BUTTON_REPLAY_FLAGS and pressed_window != source:
+            return
+        if not window_owns_screen_point(source, screen_x, screen_y):
+            return
         source_point = POINT(screen_x, screen_y)
         source_rect = wintypes.RECT()
         if not user32.ScreenToClient(source, ctypes.byref(source_point)):
             return
         if not user32.GetClientRect(source, ctypes.byref(source_rect)):
             return
-        source_width = max(1, source_rect.right - source_rect.left)
-        source_height = max(1, source_rect.bottom - source_rect.top)
-        ratio_x = min(1.0, max(0.0, source_point.x / source_width))
-        ratio_y = min(1.0, max(0.0, source_point.y / source_height))
-        # Unity often ignores mouse messages posted in the background. Wait for
-        # the original click to finish, then let a worker replay a real click in
-        # each window without blocking the global hook.
-        if message_id in {
-            WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP,
-            WM_MOUSEWHEEL, WM_MOUSEHWHEEL,
-        }:
-            self.broadcast_actions.put(
-                BroadcastMouseAction(
-                    source=source,
-                    targets=tuple(target_handles),
-                    ratio_x=ratio_x,
-                    ratio_y=ratio_y,
-                    message_id=message_id,
-                    mouse_data=mouse_data,
-                )
-            )
+        if not (0 <= source_point.x < source_rect.right and 0 <= source_point.y < source_rect.bottom):
+            return
+        self.broadcast_actions.put(BroadcastMouseAction(
+            source=source, targets=tuple(target_handles),
+            ratio_x=source_point.x / source_rect.right,
+            ratio_y=source_point.y / source_rect.bottom,
+            message_id=message_id, mouse_data=mouse_data,
+        ))
 
     def refresh_cells(self) -> None:
         for cell in self.cells:
@@ -2952,14 +3052,13 @@ class DofusPanel:
 
     def start_input_listener(self) -> None:
         self.stop_input_listener()
+        self.broadcast_presses.clear()
         ready = threading.Event()
 
         def worker() -> None:
             self.hotkey_thread_id = int(kernel32.GetCurrentThreadId())
             held_keys: set[int] = set()
             suppressed_keys: set[int] = set()
-            mouse_button_state = 0
-            last_mouse_move_at = 0.0
             settings_press_origin: tuple[int, int] | None = None
             settings_press_hitbox: tuple[int, int, int, int] | None = None
             settings_press_moved = False
@@ -3015,7 +3114,6 @@ class DofusPanel:
             def mouse_hook_proc(
                 code: int, message: wintypes.WPARAM, data_pointer: wintypes.LPARAM
             ) -> int:
-                nonlocal mouse_button_state, last_mouse_move_at
                 nonlocal settings_press_origin, settings_press_hitbox
                 nonlocal settings_press_moved
                 try:
@@ -3031,7 +3129,6 @@ class DofusPanel:
                             )
                         point = (int(data.pt.x), int(data.pt.y))
                         if message_id == WM_LBUTTONDOWN:
-                            mouse_button_state |= MK_LBUTTON
                             input_name = "SOURIS GAUCHE"
                             emit_input(input_name)
                             if point_in_rectangle(point, self.settings_hitbox):
@@ -3057,7 +3154,6 @@ class DofusPanel:
                             settings_press_origin = None
                             settings_press_hitbox = None
                             settings_press_moved = False
-                            mouse_button_state &= ~MK_LBUTTON
                             input_name = "SOURIS GAUCHE"
                         elif message_id == WM_MOUSEMOVE:
                             if settings_press_origin is not None:
@@ -3068,27 +3164,21 @@ class DofusPanel:
                                 if distance >= CLICK_DRAG_THRESHOLD:
                                     settings_press_moved = True
                         elif message_id == WM_RBUTTONDOWN:
-                            mouse_button_state |= MK_RBUTTON
                             input_name = "SOURIS DROITE"
                             emit_input(input_name)
                         elif message_id == WM_RBUTTONUP:
-                            mouse_button_state &= ~MK_RBUTTON
                             input_name = "SOURIS DROITE"
                         elif message_id == WM_MBUTTONDOWN:
-                            mouse_button_state |= MK_MBUTTON
                             input_name = "SOURIS MILIEU"
                             emit_input(input_name)
                         elif message_id == WM_MBUTTONUP:
-                            mouse_button_state &= ~MK_MBUTTON
                             input_name = "SOURIS MILIEU"
                         elif message_id == WM_XBUTTONDOWN:
                             button = (int(data.mouseData) >> 16) & 0xFFFF
-                            mouse_button_state |= MK_XBUTTON1 if button == 1 else MK_XBUTTON2
                             input_name = "SOURIS 4" if button == 1 else "SOURIS 5"
                             emit_input(input_name)
                         elif message_id == WM_XBUTTONUP:
                             button = (int(data.mouseData) >> 16) & 0xFFFF
-                            mouse_button_state &= ~(MK_XBUTTON1 if button == 1 else MK_XBUTTON2)
                             input_name = "SOURIS 4" if button == 1 else "SOURIS 5"
                         elif message_id == WM_MOUSEWHEEL:
                             delta = ctypes.c_short((int(data.mouseData) >> 16) & 0xFFFF).value
@@ -3098,22 +3188,10 @@ class DofusPanel:
                             delta = ctypes.c_short((int(data.mouseData) >> 16) & 0xFFFF).value
                             input_name = "MOLETTE DROITE" if delta > 0 else "MOLETTE GAUCHE"
                             emit_input(input_name)
-                        supported_messages = {
-                            WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                            WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MBUTTONDOWN,
-                            WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
-                            WM_MOUSEWHEEL, WM_MOUSEHWHEEL,
-                        }
-                        should_mirror = message_id in supported_messages and message_id != WM_MOUSEMOVE
-                        if message_id == WM_MOUSEMOVE:
-                            now = time.monotonic()
-                            should_mirror = now - last_mouse_move_at >= 0.008
-                            if should_mirror:
-                                last_mouse_move_at = now
-                        if should_mirror:
+                        if input_name is not None:
                             self.mirror_mouse_event(
                                 input_name, message_id, int(data.pt.x), int(data.pt.y),
-                                int(data.mouseData), mouse_button_state,
+                                int(data.mouseData),
                             )
                 except Exception:
                     pass
@@ -3196,6 +3274,7 @@ class DofusPanel:
 
     def poll(self) -> None:
         self.poll_inputs()
+        self.poll_clipboard_travel()
         self.poll_updates()
         foreground = int(user32.GetForegroundWindow() or 0)
         if (
@@ -3228,6 +3307,7 @@ class DofusPanel:
                 if exit_code is not None:
                     cancelled = self.workflow_cancel_requested
                     self.workflow_cancel_requested = False
+                    self.travel_clipboard.discard_current()
                     self.workflow = None
                     if cancelled:
                         self.set_status(self.t("cancelled"), GOLD)
@@ -3324,6 +3404,7 @@ class DofusPanel:
             return
         self.closing = True
         try:
+            self.travel_clipboard.close()
             self.stop_tray_icon()
             self.stop_input_listener()
             self.broadcast_stop.set()

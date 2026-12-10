@@ -24,6 +24,7 @@ from chat_vision import (
     execute_chat_commands_on_window,
     get_client_geometry,
     list_windows_by_executable,
+    window_owns_screen_point,
 )
 from group_vision import InvitationButton, detect_group_member_count, detect_invitation_accept_button
 from panel_settings import load_json
@@ -210,51 +211,61 @@ def group_roster_is_complete(
 
 
 
+def _invitation_text_reader() -> Callable:
+    engine = None
+
+    def read(image: np.ndarray):
+        nonlocal engine
+        if engine is None:
+            from rapidocr import RapidOCR
+
+            engine = RapidOCR()
+        return engine(image)
+
+    return read
+
+
+def _current_player_window(player: PlayerWindow) -> tuple[int, str]:
+    windows = list_dofus_windows()
+    matches = [
+        (hwnd, title) for hwnd, title in windows
+        if character_title_prefix(title).casefold() == player.pseudo.casefold()
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    # A client previously identified by its in-game interface can retain a
+    # generic title. Only reuse that exact title and original Dofus handle.
+    original = (player.window_handle, player.window_title_before)
+    if not matches and original in windows and original[1].casefold().startswith("dofus"):
+        return original
+    raise RuntimeError(f"Could not identify the current Dofus window for {player.pseudo}.")
+
+
 def accept_group_invitation(
     player: PlayerWindow,
     *,
+    inviter: str,
     ocr: RapidOCR | None = None,
     timeout: float = 60.0,
     poll_interval: float = 0.35,
 ) -> InvitationButton:
-    """Wait for and accept the invitation received by a character window.
-
-    The full-screen visual detector is deliberately used without OCR here.
-    Its panel, colour, size, and aspect-ratio checks are fast enough to run on
-    every poll, while OCR remains available to callers that need additional
-    diagnostics or validation. Once the same button is confirmed in two stable
-    frames, one successful click is the acceptance boundary: post-click frames
-    can retain the invitation during its closing animation and must not cause a
-    duplicate command or click.
-    """
-    windows = list_dofus_windows()
-    if any(hwnd == player.window_handle for hwnd, _ in windows):
-        hwnd = player.window_handle
-    else:
-        matches = [
-            candidate_hwnd
-            for candidate_hwnd, title in windows
-            if title.casefold().startswith(player.pseudo.casefold())
-        ]
-        if len(matches) != 1:
-            visible = ", ".join(title or str(candidate) for candidate, title in windows) or "none"
-            raise RuntimeError(
-                f"Current window for {player.pseudo} was not found "
-                f"(visible Dofus windows: {visible})."
-            )
-        hwnd = matches[0]
-
+    """Click a stable invitation from the intended leader exactly once."""
+    if not inviter.strip():
+        raise ValueError("The group leader is required to accept an invitation.")
+    hwnd, title = _current_player_window(player)
+    if ocr is None:
+        ocr = _invitation_text_reader()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         image, _, _ = capture_window(hwnd, settle_delay=0.08)
-        button = detect_invitation_accept_button(image)
+        button = detect_invitation_accept_button(image, ocr, inviter=inviter)
         if button is not None:
             # Confirm the exact same control in a second frame before clicking.
             # Animated scenery can briefly resemble a green action button; a
             # real invitation stays at a stable client-relative position.
             time.sleep(0.08)
-            stable_image, _, _ = capture_window(hwnd, settle_delay=0.02)
-            stable_button = detect_invitation_accept_button(stable_image)
+            stable_image, left, top = capture_window(hwnd, settle_delay=0.02)
+            stable_button = detect_invitation_accept_button(stable_image, ocr, inviter=inviter)
             stability_tolerance = max(6, int(stable_image.shape[1] * 0.006))
             if (
                 stable_button is None
@@ -264,14 +275,16 @@ def accept_group_invitation(
                 time.sleep(max(0.05, poll_interval))
                 continue
 
-            detected_button = stable_button
-            activate_window(hwnd)
-            origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-            click_screen(
-                origin_x + stable_button.click_x,
-                origin_y + stable_button.click_y,
-            )
-            return detected_button
+            if (hwnd, title) not in list_dofus_windows():
+                raise RuntimeError(f"The Dofus window for {player.pseudo} changed.")
+            if get_client_geometry(hwnd) != (left, top, stable_image.shape[1], stable_image.shape[0]):
+                continue
+            screen_x = left + stable_button.click_x
+            screen_y = top + stable_button.click_y
+            if not window_owns_screen_point(hwnd, screen_x, screen_y):
+                raise RuntimeError(f"Another window covers the invitation for {player.pseudo}.")
+            click_screen(screen_x, screen_y)
+            return stable_button
         time.sleep(max(0.05, poll_interval))
     raise TimeoutError(
         f"ACCEPT button was not found for {player.pseudo} within {timeout:.0f}s."
@@ -514,6 +527,7 @@ def _accept_pending_invitations(
     targets: list[PlayerWindow],
     invitations_by_handle: dict[int, dict[str, object]],
     *,
+    inviter: str,
     timeout: float,
     poll_interval: float,
     ocr: RapidOCR | None,
@@ -525,17 +539,36 @@ def _accept_pending_invitations(
         started = time.monotonic()
         try:
             button = accept_group_invitation(
-                target, timeout=timeout, poll_interval=poll_interval, ocr=ocr
+                target, inviter=inviter, timeout=timeout, poll_interval=poll_interval, ocr=ocr
             )
         except TimeoutError:
             missing.append(target)
         else:
             invitation = invitations_by_handle[target.window_handle]
-            invitation["accepted"] = True
             invitation["accept_confidence"] = round(button.confidence, 5)
-            print(f"  {target.pseudo} accepted ({button.confidence:.0%}).", flush=True)
+            print(f"  Clicked ACCEPT for {target.pseudo} ({button.confidence:.0%}).", flush=True)
         elapsed += time.monotonic() - started
     return missing, elapsed
+
+
+def _party_is_confirmed(leader: PlayerWindow, targets: list[PlayerWindow]) -> bool:
+    """Require a full accepted roster on both sides of the invitations."""
+    expected_count = len(targets) + 1
+    return all(group_roster_is_complete(player, expected_count) for player in [leader, *targets])
+
+
+def _await_party_confirmation(leader: PlayerWindow, targets: list[PlayerWindow]) -> None:
+    deadline = time.monotonic() + 3.0
+    while not _party_is_confirmed(leader, targets):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("The accepted party could not be verified on every character window.")
+        time.sleep(0.20)
+
+
+def _record_confirmed_invitations(invitations: list[dict[str, object]]) -> None:
+    for invitation in invitations:
+        invitation["accepted"] = True
+        invitation["status"] = "confirmed" if "accept_confidence" in invitation else "already_grouped"
 
 
 def invite_group_members(
@@ -566,10 +599,8 @@ def invite_group_members(
     pending_targets = list(targets)
     timeouts = invitation_attempt_timeouts(invitation_timeout)
 
-    if group_roster_is_complete(leader, len(targets) + 1):
-        for invitation in invitations:
-            invitation["accepted"] = True
-            invitation["status"] = "already_grouped"
+    if _party_is_confirmed(leader, targets):
+        _record_confirmed_invitations(invitations)
         print(
             f"Group roster already contains all {len(targets) + 1} characters; "
             "invitations skipped.",
@@ -577,6 +608,8 @@ def invite_group_members(
         )
         return invitations, send_seconds, accept_seconds
 
+    if ocr is None:
+        ocr = _invitation_text_reader()
     for attempt, accept_timeout in enumerate(timeouts, start=1):
         if not pending_targets:
             break
@@ -587,7 +620,7 @@ def invite_group_members(
         if attempt > 1:
             pending_targets, elapsed = _accept_pending_invitations(
                 pending_targets, invitations_by_handle,
-                timeout=min(1.25, accept_timeout), poll_interval=0.18, ocr=ocr,
+                inviter=leader.pseudo, timeout=min(1.25, accept_timeout), poll_interval=0.18, ocr=ocr,
             )
             accept_seconds += elapsed
             if not pending_targets:
@@ -621,20 +654,16 @@ def invite_group_members(
         # target windows only after the complete command batch was submitted.
         pending_targets, elapsed = _accept_pending_invitations(
             pending_targets, invitations_by_handle,
-            timeout=accept_timeout, poll_interval=0.35, ocr=ocr,
+            inviter=leader.pseudo, timeout=accept_timeout, poll_interval=0.35, ocr=ocr,
         )
         accept_seconds += elapsed
-        if pending_targets and group_roster_is_complete(leader, len(targets) + 1):
-            for target in pending_targets:
-                invitation = invitations_by_handle[target.window_handle]
-                invitation["accepted"] = True
-                invitation["status"] = "already_grouped"
+        if pending_targets and _party_is_confirmed(leader, targets):
             print(
                 "Complete group roster detected; remaining invitation retries skipped.",
                 flush=True,
             )
-            pending_targets = []
-            break
+            _record_confirmed_invitations(invitations)
+            return invitations, send_seconds, accept_seconds
         if pending_targets and attempt < len(timeouts):
             missing_names = ", ".join(target.pseudo for target in pending_targets)
             print(f"Reinviting missing character(s): {missing_names}.", flush=True)
@@ -647,6 +676,10 @@ def invite_group_members(
             f"{len(timeouts)} attempts for: {missing_names}."
         )
 
+    started = time.monotonic()
+    _await_party_confirmation(leader, targets)
+    accept_seconds += time.monotonic() - started
+    _record_confirmed_invitations(invitations)
     return invitations, send_seconds, accept_seconds
 
 
@@ -685,13 +718,16 @@ def run_group_invitation_phase(
         )
 
     print(f"Forming the group with {leader.pseudo} as leader...", flush=True)
-    invitations, send_seconds, accept_seconds = invite_group_members(
-        leader,
-        targets,
-        ocr=ocr,
-        chat_timeout=chat_timeout,
-        invitation_timeout=invitation_timeout,
-    )
+    try:
+        invitations, send_seconds, accept_seconds = invite_group_members(
+            leader,
+            targets,
+            ocr=ocr,
+            chat_timeout=chat_timeout,
+            invitation_timeout=invitation_timeout,
+        )
+    finally:
+        activate_window(leader.window_handle)
     phase_timings.update(
         {
             "invitations_sent_seconds": round(send_seconds, 3),
@@ -703,7 +739,6 @@ def run_group_invitation_phase(
         }
     )
 
-    activate_window(leader.window_handle)
     print(f"Returned to group leader {leader.pseudo}.", flush=True)
     return resolved_name, invitations, phase_timings
 
@@ -860,32 +895,49 @@ def test_start_image(image_path: Path) -> int:
 
 
 def accept_saved_invitations(output_path: Path, timeout: float) -> int:
-    """Accept pending invitations using window handles from players.json."""
+    """Accept pending requests from the saved leader without sending invitations."""
     if not output_path.is_file():
         raise RuntimeError(f"Player file was not found: {output_path}")
     payload = json.loads(output_path.read_text(encoding="utf-8"))
-    leader = str(payload.get("leader", ""))
-    players = [PlayerWindow(**item) for item in payload.get("players", [])]
-    targets = [player for player in players if player.pseudo.casefold() != leader.casefold()]
-    if not targets:
-        return 0
-
-    invitations_by_target = {
-        str(item.get("target", "")).casefold(): item
-        for item in payload.get("invitations", [])
-    }
+    players = restore_connected_players(
+        payload, list_dofus_windows(), verify_in_game=window_has_loaded_game_interface,
+    )
+    if not players:
+        raise RuntimeError("The saved characters could not all be matched to current Dofus windows.")
+    leader_name = str(payload.get("leader", "")).casefold()
+    leader = next((p for p in players if p.pseudo.casefold() == leader_name), None)
+    if leader is None:
+        raise RuntimeError("The saved group leader could not be identified.")
+    targets = [p for p in players if p != leader]
+    saved = {str(item.get("target", "")).casefold(): item for item in payload.get("invitations", [])}
+    by_handle = {}
     for target in targets:
-        button = accept_group_invitation(target, timeout=timeout)
-        invitation = invitations_by_target.setdefault(
-            target.pseudo.casefold(),
-            {"target": target.pseudo, "command": f"/invite {target.pseudo}", "sent": True},
-        )
-        invitation["accepted"] = True
-        invitation["accept_confidence"] = round(button.confidence, 5)
-        print(f"{target.pseudo} accepted ({button.confidence:.0%}).", flush=True)
+        invitation = dict(saved.get(target.pseudo.casefold(), {"target": target.pseudo}))
+        invitation.pop("accept_confidence", None)
+        by_handle[target.window_handle] = invitation
 
-    payload["invitations"] = list(invitations_by_target.values())
+    pending = list(targets)
+    ocr = _invitation_text_reader()
+    deadline = time.monotonic() + timeout
+    try:
+        while not _party_is_confirmed(leader, targets):
+            if not pending or time.monotonic() >= deadline:
+                _await_party_confirmation(leader, targets)
+                break
+            # Inspect every recipient before waiting longer on one that has
+            # already joined. Do not click a previously accepted prompt twice.
+            pending, _ = _accept_pending_invitations(
+                pending, by_handle, inviter=leader.pseudo, timeout=0.35, poll_interval=0.12, ocr=ocr,
+            )
+    finally:
+        activate_window(leader.window_handle)
+
+    invitations = list(by_handle.values())
+    _record_confirmed_invitations(invitations)
+    payload["invitations"] = invitations
+    payload["players"] = [asdict(player) for player in players]
     output_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Confirmed {len(players)} accepted party members and returned to {leader.pseudo}.", flush=True)
     return 0
 
 

@@ -106,7 +106,7 @@ Press Play to use the accounts selected in Ankama Launcher. If both launchers ar
 
 The two launchers can block each other at startup. When switching to Launcher 2, Play asks the original launcher to quit and waits for it to exit. If it stays in the notification area or asks you to confirm because a game is running, finish that step in the launcher and press Play again.
 
-When your characters are already in the game, Play starts with group invitations. The toolbar identifies characters by their window titles, sends and accepts the invitations, then brings the leader's window back to the foreground.
+When your characters are already in the game, Play starts with group invitations. The toolbar identifies characters by their window titles, accepts invitations from the group leader, and checks membership before returning to the leader's window. An hourglass on a portrait means the invitation is still pending.
 
 To check the selected launcher and button without starting Dofus, run `python app/ankama_launcher.py --dry-run --timeout 20`. Add `--diagnostic play-check.png` to save a screenshot with the detected point marked.
 

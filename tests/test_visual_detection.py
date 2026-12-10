@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 
 import ankama_launcher
 from launcher_discovery import DEFAULT_LAUNCHER, LauncherKind, LauncherWindow
@@ -128,7 +129,7 @@ def test_green_action_without_refuse_button_is_not_clicked() -> None:
     assert detect_invitation_accept_button(image) is None
 
 
-def test_complete_group_roster_counts_regular_portrait_cards() -> None:
+def test_regular_portrait_separators_alone_do_not_confirm_membership() -> None:
     image = np.full((1000, 1600, 3), 25, dtype=np.uint8)
     y0, y1 = int(1000 * 0.875), int(1000 * 0.98) - 1
     first_boundary = int(1600 * 0.235)
@@ -137,7 +138,7 @@ def test_complete_group_roster_counts_regular_portrait_cards() -> None:
         x = first_boundary + boundary_index * card_width
         cv2.line(image, (x, y0), (x, y1), (210, 210, 210), thickness=2)
 
-    assert detect_group_member_count(image) == 4
+    assert detect_group_member_count(image) == 0
 
 
 def test_isolated_bottom_bar_edges_are_not_a_group_roster() -> None:
@@ -160,7 +161,7 @@ def test_invitation_ocr_rejects_unrelated_green_action() -> None:
     )
 
 
-def test_live_invitation_acceptance_uses_fast_visual_detection(monkeypatch) -> None:
+def test_live_invitation_acceptance_validates_two_frames_before_a_single_click(monkeypatch) -> None:
     invitation = np.full((600, 1000, 3), 170, dtype=np.uint8)
     cv2.rectangle(invitation, (620, 240), (830, 360), (35, 37, 48), thickness=-1)
     cv2.rectangle(invitation, (631, 320), (701, 335), (70, 70, 75), thickness=-1)
@@ -169,9 +170,11 @@ def test_live_invitation_acceptance_uses_fast_visual_detection(monkeypatch) -> N
     settle_delays: list[float] = []
     clicks: list[tuple[int, int]] = []
 
-    class RejectOcrCalls:
-        def __call__(self, _image: np.ndarray) -> SimpleNamespace:
-            raise AssertionError("The polling path must not invoke OCR")
+    checked = []
+
+    def detect(frame, reader, *, inviter):
+        checked.append((reader, inviter))
+        return detect_invitation_accept_button(frame)
 
     player = PlayerWindow("Target", 0.9, 101, "Account", True)
     monkeypatch.setattr(
@@ -184,11 +187,13 @@ def test_live_invitation_acceptance_uses_fast_visual_detection(monkeypatch) -> N
         "capture_window",
         lambda _hwnd, *, settle_delay: (
             settle_delays.append(settle_delay) or next(captures),
-            0,
-            0,
+            10,
+            20,
         ),
     )
     monkeypatch.setattr(dofus_character_login, "activate_window", lambda _hwnd: None)
+    monkeypatch.setattr(dofus_character_login, "window_owns_screen_point", lambda *_args: True)
+    monkeypatch.setattr(dofus_character_login, "detect_invitation_accept_button", detect)
     monkeypatch.setattr(
         dofus_character_login,
         "get_client_geometry",
@@ -201,14 +206,16 @@ def test_live_invitation_acceptance_uses_fast_visual_detection(monkeypatch) -> N
     )
     monkeypatch.setattr(dofus_character_login.time, "sleep", lambda _seconds: None)
 
-    button = accept_group_invitation(player, ocr=RejectOcrCalls(), timeout=1.0)
+    reader = FakeOcr([], [])
+    button = accept_group_invitation(player, inviter="Leader", ocr=reader, timeout=1.0)
 
     assert button.click_x in range(735, 746)
     assert clicks == [(10 + button.click_x, 20 + button.click_y)]
     assert settle_delays == [0.08, 0.02]
+    assert checked == [(reader, "Leader"), (reader, "Leader")]
 
 
-def test_confirmed_click_is_success_even_if_invitation_animation_would_linger(
+def test_covered_invitation_button_never_receives_a_click(
     monkeypatch,
 ) -> None:
     invitation = np.full((600, 1000, 3), 170, dtype=np.uint8)
@@ -231,10 +238,15 @@ def test_confirmed_click_is_success_even_if_invitation_animation_would_linger(
         lambda _hwnd, **_kwargs: (next(captures), 0, 0),
     )
     monkeypatch.setattr(dofus_character_login, "activate_window", lambda _hwnd: None)
+    monkeypatch.setattr(dofus_character_login, "window_owns_screen_point", lambda *_args: False)
+    monkeypatch.setattr(
+        dofus_character_login, "detect_invitation_accept_button",
+        lambda frame, _reader, **kwargs: detect_invitation_accept_button(frame),
+    )
     monkeypatch.setattr(
         dofus_character_login,
         "get_client_geometry",
-        lambda _hwnd: (10, 20, 1000, 600),
+        lambda _hwnd: (0, 0, 1000, 600),
     )
     monkeypatch.setattr(
         dofus_character_login,
@@ -243,9 +255,9 @@ def test_confirmed_click_is_success_even_if_invitation_animation_would_linger(
     )
     monkeypatch.setattr(dofus_character_login.time, "sleep", sleeps.append)
 
-    button = accept_group_invitation(player, timeout=1.0)
-
-    assert clicks == [(10 + button.click_x, 20 + button.click_y)]
+    with pytest.raises(RuntimeError, match="covers the invitation"):
+        accept_group_invitation(player, inviter="Leader", timeout=1.0)
+    assert clicks == []
     assert sleeps == [0.08]
 
 

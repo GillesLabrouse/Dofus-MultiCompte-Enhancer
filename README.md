@@ -17,7 +17,7 @@ Pilotez vos comptes Dofus depuis une seule barre compacte, pensée pour rester d
 
 #### 🚀 1. Auto-connect et invitations automatiques
 
-Appuyez sur Play et laissez l'outil préparer votre session. Il ouvre Ankama Launcher si nécessaire, détecte automatiquement le nombre de comptes sélectionnés, attend que chaque bouton `JOUER` soit réellement disponible, reconnaît vos personnages puis entre en jeu. Votre chef invite ensuite automatiquement tous les autres personnages, chaque invitation est acceptée où que son panneau apparaisse et vous revenez directement sur la fenêtre du chef.
+Appuyez sur Play et laissez l'outil préparer votre session. Il ouvre Ankama Launcher si nécessaire, détecte automatiquement le nombre de comptes sélectionnés et identifie vos personnages à partir des titres de leurs fenêtres en jeu. Votre chef invite ensuite automatiquement tous les autres personnages, chaque invitation est acceptée où que son panneau apparaisse et vous revenez directement sur la fenêtre du chef.
 
 #### 🪞 2. Répliquez vos actions sur toutes les fenêtres
 
@@ -102,7 +102,7 @@ Control your Dofus accounts from one compact toolbar designed to sit discreetly 
 
 #### 🚀 1. Auto-connect and automatic invitations
 
-Press Play and let the tool prepare your session. It opens Ankama Launcher when needed, automatically detects how many accounts are selected, waits until every `PLAY` button is genuinely ready, recognizes your characters, and enters the game. Your leader then invites every other character automatically, each invitation is accepted wherever its panel appears, and you return directly to the leader's window.
+Press Play and let the tool prepare your session. It opens Ankama Launcher when needed, automatically detects how many accounts are selected, and identifies your characters from their in-game window titles. Your leader then invites every other character automatically, each invitation is accepted wherever its panel appears, and you return directly to the leader's window.
 
 #### 🪞 2. Mirror your actions across every window
 

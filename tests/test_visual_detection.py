@@ -12,11 +12,10 @@ from chat_vision import detect_chat_bar
 from dofus_character_login import (
     PlayerWindow,
     accept_group_invitation,
-    detect_group_member_count,
-    detect_invitation_accept_button,
     detect_start_play_button,
     read_selected_pseudo,
 )
+from group_vision import detect_group_member_count, detect_invitation_accept_button
 
 
 class FakeOcr:

@@ -529,6 +529,36 @@ def test_leader_crown_keeps_transparent_background() -> None:
     assert decorated.getpixel((0, 0))[3] == 0
 
 
+def test_bellaphone_window_title_and_saved_class_render_the_class_emblem(monkeypatch, tmp_path) -> None:
+    config_path = tmp_path / "panel_config.json"
+    monkeypatch.setattr(dofus_panel, "CONFIG_PATH", config_path)
+    panel = object.__new__(dofus_panel.DofusPanel)
+    panel.config_data = {}
+    player = dofus_panel.Player("Silorchidee", 101)
+
+    panel.apply_window_title(player, "Silorchidee - Bellaphone - 3.8.3.7 - Release")
+
+    assert player.class_name == "Bellaphone"
+    assert json.loads(config_path.read_text(encoding="utf-8"))["classes"]["Silorchidee"] == "Bellaphone"
+    icon = dofus_panel.class_icon_image(player.class_name, 32)
+    assert icon is not None
+    assert icon.size == (32, 32)
+    assert icon.getchannel("A").getextrema() == (0, 255)
+    for name in ("Bélaphone", "Bellaphon", "Belíade", "Beléfone"):
+        assert dofus_panel.class_icon_image(name, 32).tobytes() == icon.tobytes()
+
+
+def test_character_named_after_a_class_uses_the_class_in_the_title(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(dofus_panel, "CONFIG_PATH", tmp_path / "panel_config.json")
+    panel = object.__new__(dofus_panel.DofusPanel)
+    panel.config_data = {}
+    player = dofus_panel.Player("Bellaphone", 101)
+
+    panel.apply_window_title(player, "Bellaphone - Crâ - 3.8.3.7 - Release")
+
+    assert player.class_name == "Cra"
+
+
 def test_launcher_path_is_not_hardcoded_to_developer_profile() -> None:
     path = str(launcher_discovery.DEFAULT_LAUNCHER).casefold()
     source = Path(launcher_discovery.__file__).read_text(encoding="utf-8").casefold()

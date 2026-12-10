@@ -110,6 +110,11 @@ CLASS_NAMES = {
     "osamodas": "Osamodas",
     "cra": "Cra",
     "pandawa": "Pandawa",
+    "bellaphone": "Bellaphone",
+    "belaphone": "Bellaphone",
+    "bellaphon": "Bellaphone",
+    "beliade": "Bellaphone",
+    "belefone": "Bellaphone",
 }
 
 WH_KEYBOARD_LL = 13
@@ -808,18 +813,19 @@ def get_window_icon(hwnd: int, size: int = 36) -> Image.Image | None:
         user32.ReleaseDC(0, screen_dc)
 
 
-def class_icon_image(class_name: str, size: int = 28) -> Image.Image | None:
+def canonical_class_name(name: str) -> str:
     normalized = "".join(
-        character for character in unicodedata.normalize("NFD", class_name.casefold())
+        character for character in unicodedata.normalize("NFD", name.strip().casefold())
         if unicodedata.category(character) != "Mn"
     )
-    symbol_files = {
-        "feca": "feca.png",
-        "osamodas": "osamodas.png",
-        "cra": "cra.png",
-        "pandawa": "pandawa.png",
-    }
-    path = CLASS_SYMBOLS_DIR / symbol_files.get(normalized, "")
+    return CLASS_NAMES.get(normalized, "")
+
+
+def class_icon_image(class_name: str, size: int = 28) -> Image.Image | None:
+    name = canonical_class_name(class_name)
+    if not name:
+        return None
+    path = CLASS_SYMBOLS_DIR / f"{name.lower()}.png"
     if not path.is_file():
         return None
     with Image.open(path) as source:
@@ -1782,14 +1788,13 @@ class DofusPanel:
         )
 
     def apply_window_title(self, player: Player, title: str) -> None:
+        first, _, details = title.partition(" - ")
+        if first.strip().casefold() == player.pseudo.casefold():
+            title = details
         detected_class = ""
-        for part in (part.strip() for part in title.split(" - ")):
-            normalized = "".join(
-                character for character in unicodedata.normalize("NFD", part.casefold())
-                if unicodedata.category(character) != "Mn"
-            )
-            if normalized in CLASS_NAMES:
-                detected_class = CLASS_NAMES[normalized]
+        for part in title.split(" - "):
+            detected_class = canonical_class_name(part)
+            if detected_class:
                 break
         if not detected_class:
             return

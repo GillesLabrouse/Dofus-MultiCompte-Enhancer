@@ -2612,8 +2612,6 @@ class DofusPanel:
         self.set_workflow_status(self.t("starting"), GOLD)
         workflow_arguments = [
             "--output", str(PLAYERS_PATH),
-            "--assets-dir", str(ASSETS_DIR),
-            "--diagnostics-dir", str(DATA_DIR / "character-diagnostics"),
             "--leader", str(self.config_data.get("leader", DEFAULT_CONFIG["leader"])),
         ]
         if getattr(sys, "frozen", False):

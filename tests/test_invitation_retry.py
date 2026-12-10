@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-import numpy as np
+import pytest
 
 import dofus_character_login
 
@@ -51,66 +51,28 @@ def test_late_invitation_is_accepted_without_duplicate_command(monkeypatch) -> N
 
 
 def test_only_missing_character_is_reinvited(monkeypatch, tmp_path) -> None:
-    players = {
-        101: dofus_character_login.PlayerWindow("Leader", 0.99, 101, "one", True),
-        202: dofus_character_login.PlayerWindow("Ready", 0.99, 202, "two", True),
-        303: dofus_character_login.PlayerWindow("Late", 0.99, 303, "three", True),
-    }
-    commands: list[str] = []
     accept_attempts: dict[str, int] = {}
     activations: list[int] = []
-    selection_actions: list[tuple[str, int]] = []
     invitation_actions: list[tuple[str, str]] = []
     sleeps: list[float] = []
-    captures: list[int] = []
-    capture_attempts: dict[int, int] = {}
-
-    monkeypatch.setattr(
-        dofus_character_login.cv2,
-        "imread",
-        lambda _path: np.zeros((10, 10, 3), dtype=np.uint8),
-    )
-    monkeypatch.setattr(dofus_character_login, "RapidOCR", lambda: object())
+    windows = [(101, "Leader - Cra"), (202, "Ready - Feca"), (303, "Late - Cra")]
     monkeypatch.setattr(
         dofus_character_login,
         "wait_for_dofus_windows",
-        lambda **_kwargs: [(handle, player.window_title_before) for handle, player in players.items()],
+        lambda **_kwargs: [(handle, "Dofus") for handle, _ in windows],
     )
-    monkeypatch.setattr(dofus_character_login, "try_click_start_play", lambda *_args, **_kwargs: None)
-    def read_character(_image, handle, _title, _button, **_kwargs):
-        selection_actions.append(("read", handle))
-        return players[handle]
+    monkeypatch.setattr(dofus_character_login, "list_dofus_windows", lambda: windows)
 
-    def click_character(handle, _button):
-        selection_actions.append(("click", handle))
+    def unexpected_selection(*_args, **_kwargs):
+        pytest.fail("the workflow attempted character selection")
 
-    def capture(handle, **_kwargs):
-        captures.append(handle)
-        capture_attempts[handle] = capture_attempts.get(handle, 0) + 1
-        return (handle, capture_attempts[handle]), 0, 0
+    monkeypatch.setattr(dofus_character_login, "capture_window", unexpected_selection)
+    monkeypatch.setattr(dofus_character_login, "click_screen", unexpected_selection)
 
-    monkeypatch.setattr(dofus_character_login, "capture_window", capture)
-    monkeypatch.setattr(
-        dofus_character_login,
-        "detect_character_play_button",
-        lambda image, _template: (
-            None
-            if image == (101, 1)
-            else dofus_character_login.CharacterButton(10, 10, 0.95)
-        ),
-    )
-    monkeypatch.setattr(dofus_character_login, "read_character_identity", read_character)
-    monkeypatch.setattr(dofus_character_login, "detect_start_play_button", lambda *_args: None)
-    monkeypatch.setattr(dofus_character_login, "click_character_play", click_character)
-    monkeypatch.setattr(dofus_character_login, "wait_for_game_interfaces", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        dofus_character_login,
-        "execute_chat_commands_on_window",
-        lambda _handle, batch, **_kwargs: (
-            commands.extend(batch),
-            invitation_actions.extend(("send", command) for command in batch),
-        ),
-    )
+    def send(_handle, batch, **_kwargs):
+        invitation_actions.extend(("send", command) for command in batch)
+
+    monkeypatch.setattr(dofus_character_login, "execute_chat_commands_on_window", send)
 
     def accept(player, **_kwargs):
         invitation_actions.append(("accept", player.pseudo))
@@ -132,12 +94,10 @@ def test_only_missing_character_is_reinvited(monkeypatch, tmp_path) -> None:
     output = tmp_path / "players.json"
     dofus_character_login.login_characters(
         output_path=output,
-        assets_dir=tmp_path,
         leader="Leader",
         invitation_timeout=10.0,
     )
 
-    assert commands == ["/invite Ready", "/invite Late", "/invite Late"]
     assert invitation_actions == [
         ("send", "/invite Ready"),
         ("send", "/invite Late"),
@@ -147,16 +107,7 @@ def test_only_missing_character_is_reinvited(monkeypatch, tmp_path) -> None:
         ("send", "/invite Late"),
         ("accept", "Late"),
     ]
-    assert selection_actions == [
-        ("click", 101),
-        ("click", 202),
-        ("click", 303),
-        ("read", 101),
-        ("read", 202),
-        ("read", 303),
-    ]
-    assert captures[:4] == [101, 101, 202, 303]
-    assert 0.35 in sleeps
+    assert sleeps == [0.5, 0.75]  # Wait for the titles, then retry the missing invitation.
     assert accept_attempts == {"Ready": 1, "Late": 3}
     assert activations[-1] == 101
     payload = json.loads(output.read_text(encoding="utf-8"))
@@ -184,6 +135,22 @@ def test_missing_configured_leader_falls_back_to_first_player() -> None:
 def test_invitation_timeouts_keep_fast_probes_and_safe_final_wait() -> None:
     assert dofus_character_login.invitation_attempt_timeouts(60.0) == (3.0, 7.0)
     assert dofus_character_login.invitation_attempt_timeouts(2.0) == (3.0, 3.0)
+
+
+@pytest.mark.parametrize(
+    ("counts", "expected_complete"),
+    [([2], False), ([3, 2], False), ([3, 3], True)],
+)
+def test_roster_rechecks_only_a_full_first_frame(monkeypatch, counts, expected_complete) -> None:
+    frames = iter(counts)
+    monkeypatch.setattr(
+        dofus_character_login, "capture_window", lambda *_args, **kwargs: (next(frames), 0, 0)
+    )
+    monkeypatch.setattr(dofus_character_login, "detect_group_member_count", lambda count: count)
+    monkeypatch.setattr(dofus_character_login.time, "sleep", lambda _seconds: None)
+    leader = dofus_character_login.PlayerWindow("Leader", 1.0, 101, "Leader - Cra", False)
+    assert dofus_character_login.group_roster_is_complete(leader, 3) is expected_complete
+    assert list(frames) == []
 
 
 def test_complete_existing_group_skips_all_invitation_commands(monkeypatch) -> None:
@@ -220,19 +187,27 @@ def test_complete_existing_group_skips_all_invitation_commands(monkeypatch) -> N
     assert all(item["attempts"] == 0 for item in invitations)
 
 
-def test_all_character_titles_must_be_loaded_before_invitations() -> None:
-    players = [
-        dofus_character_login.PlayerWindow("Leader", 0.99, 101, "Dofus", True),
-        dofus_character_login.PlayerWindow("Second", 0.99, 202, "Dofus", True),
-        dofus_character_login.PlayerWindow("Third", 0.99, 303, "Dofus", True),
-    ]
-
-    loaded = dofus_character_login.players_with_loaded_interfaces(
-        players,
-        [(101, "Leader - Cra"), (202, "Dofus"), (303, "Third - Feca")],
+def test_verified_generic_window_proceeds_directly_to_invitation(monkeypatch, tmp_path) -> None:
+    output = tmp_path / "players.json"
+    output.write_text(json.dumps({"players": [{"pseudo": "Leader"}, {"pseudo": "Second"}]}))
+    windows = [(101, "Leader - Cra"), (202, "Dofus 3.6 - Release")]
+    monkeypatch.setattr(dofus_character_login, "wait_for_dofus_windows", lambda **kwargs: windows)
+    monkeypatch.setattr(dofus_character_login, "window_has_loaded_game_interface", lambda h: h == 202)
+    monkeypatch.setattr(dofus_character_login, "group_roster_is_complete", lambda *_args: False)
+    monkeypatch.setattr("rapidocr.RapidOCR", lambda: pytest.fail("unexpected OCR initialization"))
+    commands = []
+    monkeypatch.setattr(
+        dofus_character_login, "execute_chat_commands_on_window",
+        lambda handle, batch, **kwargs: commands.extend(batch),
     )
-
-    assert loaded == {101, 303}
+    monkeypatch.setattr(
+        dofus_character_login, "accept_group_invitation",
+        lambda *_args, **kwargs: dofus_character_login.InvitationButton(10, 10, 0.95),
+    )
+    monkeypatch.setattr(dofus_character_login, "activate_window", lambda _handle: None)
+    monkeypatch.setattr(dofus_character_login.time, "sleep", lambda _: pytest.fail("unexpected wait"))
+    dofus_character_login.login_characters(output_path=output)
+    assert commands == ["/invite Second"]
 
 
 def test_connected_players_require_a_complete_title_match() -> None:
@@ -293,13 +268,10 @@ def test_already_connected_characters_skip_every_play_step(monkeypatch, tmp_path
         "wait_for_dofus_windows",
         lambda **_kwargs: [(501, "Leader - Cra"), (502, "Second - Feca")],
     )
-    monkeypatch.setattr(dofus_character_login, "RapidOCR", lambda: object())
     monkeypatch.setattr(
         dofus_character_login.cv2,
         "imread",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("selection template must not be loaded")
-        ),
+        lambda *_args, **_kwargs: pytest.fail("selection template must not be loaded"),
     )
 
     def invite(players, *, configured_leader, post_login_delay, **_kwargs):
@@ -316,7 +288,6 @@ def test_already_connected_characters_skip_every_play_step(monkeypatch, tmp_path
 
     players = dofus_character_login.login_characters(
         output_path=output,
-        assets_dir=tmp_path,
         leader="Leader",
     )
 
@@ -329,3 +300,51 @@ def test_already_connected_characters_skip_every_play_step(monkeypatch, tmp_path
     assert payload["timings"]["already_connected"] is True
     assert payload["timings"]["startup_buttons_clicked"] == 0
     assert payload["players"][0]["window_handle"] == 501
+
+
+@pytest.mark.parametrize("saved_names", [["Former", "Leader"], ["Leader"]])
+def test_changed_roster_uses_current_window_titles(monkeypatch, tmp_path, saved_names) -> None:
+    output = tmp_path / "players.json"
+    previous = {"players": [{"pseudo": name} for name in saved_names]}
+    output.write_text(json.dumps(previous), encoding="utf-8")
+    windows = [(101, "Leader - Cra"), (202, "Current - Feca")]
+    monkeypatch.setattr(dofus_character_login, "wait_for_dofus_windows", lambda **kwargs: windows)
+    players = dofus_character_login.login_characters(output_path=output, dry_run=True)
+    assert [(p.pseudo, p.window_handle, p.clicked_play) for p in players] == [
+        ("Leader", 101, False), ("Current", 202, False)
+    ]
+
+
+@pytest.mark.parametrize(
+    "refreshed_windows",
+    [
+        pytest.param([(101, "Leader - Cra"), (202, "LEADER - Feca")], id="duplicate-name"),
+        pytest.param([(101, "Leader - Cra")], id="missing-window"),
+    ],
+)
+def test_unresolved_roster_never_sends_partial_invitations(
+    monkeypatch, tmp_path, refreshed_windows
+) -> None:
+    output = tmp_path / "players.json"
+    previous = {"players": [{"pseudo": "Former"}]}
+    output.write_text(json.dumps(previous), encoding="utf-8")
+    monkeypatch.setattr(
+        dofus_character_login, "wait_for_dofus_windows",
+        lambda **kwargs: [(101, "Leader - Cra"), (202, "Dofus")],
+    )
+    monkeypatch.setattr(dofus_character_login, "list_dofus_windows", lambda: refreshed_windows)
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(dofus_character_login.time, "monotonic", lambda: now)
+    monkeypatch.setattr(dofus_character_login.time, "sleep", advance)
+    monkeypatch.setattr(
+        dofus_character_login, "execute_chat_commands_on_window",
+        lambda *args, **kwargs: pytest.fail("incomplete group received an invitation"),
+    )
+    with pytest.raises(RuntimeError, match="identify"):
+        dofus_character_login.login_characters(output_path=output, selection_timeout=1.0)
+    assert json.loads(output.read_text(encoding="utf-8")) == previous

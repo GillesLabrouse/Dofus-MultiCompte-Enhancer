@@ -1,25 +1,19 @@
-"""Process every Dofus window opened for the selected Ankama accounts.
-
-The program first opens missing windows through Ankama Launcher, reads each
-selected character name with local OCR, validates the PLAY button, and enters
-the game. Character names and window handles are saved in players.json.
-"""
+"""Identify the characters in the open Dofus clients and form their group."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from rapidocr import RapidOCR
 
 from ankama_launcher import DEFAULT_ASSETS, best_multiscale_match, launch_dofus
 from chat_vision import (
@@ -31,6 +25,11 @@ from chat_vision import (
     get_client_geometry,
     list_windows_by_executable,
 )
+from group_vision import InvitationButton, detect_group_member_count, detect_invitation_accept_button
+from panel_settings import load_json
+
+if TYPE_CHECKING:
+    from rapidocr import RapidOCR
 
 
 PLAYER_NAME_PATTERN = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,24}$")
@@ -38,13 +37,6 @@ PLAYER_NAME_PATTERN = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-�
 
 @dataclass(frozen=True)
 class CharacterButton:
-    click_x: int
-    click_y: int
-    confidence: float
-
-
-@dataclass(frozen=True)
-class InvitationButton:
     click_x: int
     click_y: int
     confidence: float
@@ -202,186 +194,6 @@ def detect_start_play_button(
     )
 
 
-def try_click_start_play(
-    hwnd: int,
-    *,
-    ocr: RapidOCR,
-    dry_run: bool,
-) -> CharacterButton | None:
-    """Click the central PLAY button once when that screen is visible."""
-    image, _, _ = capture_window(hwnd)
-    button = detect_start_play_button(image, ocr)
-    if button is None:
-        return None
-    if not dry_run:
-        activate_window(hwnd)
-        origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-        click_screen(origin_x + button.click_x, origin_y + button.click_y)
-    return button
-
-
-def detect_invitation_accept_button(
-    image: np.ndarray,
-    ocr: RapidOCR | None = None,
-) -> InvitationButton | None:
-    """Locate an invitation ACCEPT button anywhere in the client area."""
-    height, width = image.shape[:2]
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-
-    # The button is saturated, yellow-green, and horizontal. A light closing
-    # operation combines its bright letters and background variations.
-    mask = cv2.inRange(hsv, np.array([28, 70, 90]), np.array([78, 255, 255]))
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 5))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-    # Connected components are intentional here. On bright outdoor maps the
-    # scenery can form one large outer contour surrounding the dark invitation
-    # panel. RETR_EXTERNAL then hides the green button as an island inside that
-    # contour, even though it is a separate foreground component.
-    component_count, _labels, component_stats, _centroids = (
-        cv2.connectedComponentsWithStats(mask)
-    )
-
-    candidates: list[tuple[float, InvitationButton]] = []
-    for component_index in range(1, component_count):
-        x, y, candidate_width, candidate_height, _area = map(
-            int,
-            component_stats[component_index],
-        )
-        relative_width = candidate_width / width
-        relative_height = candidate_height / height
-        aspect = candidate_width / max(1, candidate_height)
-        center_x = x + candidate_width // 2
-        center_y = y + candidate_height // 2
-
-        if not (0.035 <= relative_width <= 0.080):
-            continue
-        if not (0.010 <= relative_height <= 0.040 and 2.5 <= aspect <= 9.0):
-            continue
-        # The button must belong to a dark invitation panel, regardless of where
-        # that panel was moved by the user.
-        panel_x0 = max(0, x - int(candidate_width * 1.15))
-        panel_x1 = min(width, x + int(candidate_width * 1.10))
-        panel_y0 = max(0, y - int(candidate_height * 3.40))
-        panel_y1 = min(height, y + candidate_height + 2)
-        panel = image[panel_y0:panel_y1, panel_x0:panel_x1]
-        dark_ratio = float(np.mean(panel.mean(axis=2) < 105)) if panel.size else 0.0
-        if dark_ratio < 0.55:
-            continue
-
-        # The ACCEPT button is the right-hand control of a two-button row. The
-        # neutral REFUSE button immediately to its left is a much stronger cue
-        # than green alone and prevents clicks on vegetation or action buttons.
-        sibling_gap = max(2, int(candidate_width * 0.05))
-        sibling_x1 = x - sibling_gap
-        sibling_x0 = max(0, sibling_x1 - candidate_width)
-        sibling = hsv[y:y + candidate_height, sibling_x0:sibling_x1]
-        if sibling.shape[:2] != (candidate_height, candidate_width):
-            continue
-        sibling_neutral_ratio = float(
-            np.mean(
-                (sibling[:, :, 1] < 90)
-                & (sibling[:, :, 2] > 55)
-                & (sibling[:, :, 2] < 175)
-            )
-        )
-        if sibling_neutral_ratio < 0.60:
-            continue
-
-        text_score = 0.0
-        if ocr is not None:
-            candidate = image[y:y + candidate_height, x:x + candidate_width]
-            enlarged = cv2.resize(
-                candidate, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC
-            )
-            result = ocr(enlarged)
-            recognized = [
-                (re.sub(r"[^A-Z]", "", str(text).upper()), float(score))
-                for text, score in zip(
-                    result.txts or [], result.scores or [], strict=True
-                )
-            ]
-            text_score = max(
-                (
-                    score
-                    for text, score in recognized
-                    if text in {"ACCEPTER", "ACCEPT"}
-                ),
-                default=0.0,
-            )
-            # Reject a clearly readable unrelated action, but retain the visual
-            # fallback when the small stylized label cannot be read at all.
-            if text_score < 0.55 and any(score >= 0.70 for _text, score in recognized):
-                continue
-
-        shape_score = max(0.0, 1.0 - abs(aspect - 5.0) / 5.0)
-        green_ratio = float(
-            np.mean(mask[y:y + candidate_height, x:x + candidate_width] > 0)
-        )
-        confidence = float(
-            min(
-                1.0,
-                0.35 * dark_ratio
-                + 0.20 * sibling_neutral_ratio
-                + 0.20 * shape_score
-                + 0.15 * min(1.0, green_ratio / 0.55)
-                + 0.10 * text_score,
-            )
-        )
-        candidates.append(
-            (confidence, InvitationButton(center_x, center_y, confidence))
-        )
-
-    return max(candidates, key=lambda item: item[0])[1] if candidates else None
-
-
-def detect_group_member_count(image: np.ndarray) -> int:
-    """Count the portrait cards in the proportional Dofus group bar.
-
-    Group cards form a short row of regularly spaced vertical separators just
-    left of the health controls. Requiring a complete regular sequence avoids
-    interpreting isolated spell or chat edges as a party roster.
-    """
-    height, width = image.shape[:2]
-    x0, x1 = int(width * 0.20), int(width * 0.39)
-    y0, y1 = int(height * 0.875), int(height * 0.98)
-    crop = image[y0:y1, x0:x1]
-    if crop.size == 0:
-        return 0
-
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(gray, 50, 120)
-    column_scores = np.mean(edges > 0, axis=0)
-    strong_columns = np.flatnonzero(column_scores >= 0.45)
-
-    peak_columns: list[int] = []
-    cluster: list[int] = []
-    for column in strong_columns.tolist():
-        if cluster and column - cluster[-1] > 5:
-            peak_columns.append(
-                max(cluster, key=lambda item: column_scores[item])
-            )
-            cluster = []
-        cluster.append(column)
-    if cluster:
-        peak_columns.append(max(cluster, key=lambda item: column_scores[item]))
-
-    minimum_spacing = width * 0.022
-    maximum_spacing = width * 0.034
-    best_card_count = 0
-    for start_index in range(len(peak_columns)):
-        card_count = 0
-        previous = peak_columns[start_index]
-        for column in peak_columns[start_index + 1:]:
-            spacing = column - previous
-            if minimum_spacing <= spacing <= maximum_spacing:
-                card_count += 1
-                previous = column
-                best_card_count = max(best_card_count, card_count)
-            elif spacing > maximum_spacing:
-                break
-    return best_card_count
-
-
 def group_roster_is_complete(
     leader: PlayerWindow,
     expected_count: int,
@@ -389,13 +201,13 @@ def group_roster_is_complete(
     """Confirm an already formed group on two stable leader frames."""
     if expected_count <= 1:
         return True
-    counts: list[int] = []
-    for settle_delay in (0.04, 0.02):
-        image, _, _ = capture_window(leader.window_handle, settle_delay=settle_delay)
-        counts.append(detect_group_member_count(image))
-        if len(counts) == 1:
-            time.sleep(0.06)
-    return min(counts, default=0) >= expected_count
+    image, _, _ = capture_window(leader.window_handle, settle_delay=0.04)
+    if detect_group_member_count(image) < expected_count:
+        return False
+    time.sleep(0.06)
+    image, _, _ = capture_window(leader.window_handle, settle_delay=0.02)
+    return detect_group_member_count(image) >= expected_count
+
 
 
 def accept_group_invitation(
@@ -567,180 +379,6 @@ def save_character_diagnostic(
         raise RuntimeError(f"Impossible d'enregistrer {path}")
 
 
-def try_read_character_window(
-    hwnd: int,
-    initial_title: str,
-    *,
-    ocr: RapidOCR,
-    play_template: np.ndarray,
-    diagnostics_dir: Path | None,
-) -> tuple[PlayerWindow, CharacterButton] | None:
-    """Read a ready selection screen without clicking its PLAY button."""
-    image, _, _ = capture_window(hwnd)
-    return try_read_character_image(
-        image,
-        hwnd,
-        initial_title,
-        ocr=ocr,
-        play_template=play_template,
-        diagnostics_dir=diagnostics_dir,
-    )
-
-
-def try_read_character_image(
-    image: np.ndarray,
-    hwnd: int,
-    initial_title: str,
-    *,
-    ocr: RapidOCR,
-    play_template: np.ndarray,
-    diagnostics_dir: Path | None,
-) -> tuple[PlayerWindow, CharacterButton] | None:
-    """Read character data from an already captured selection screen."""
-    button = detect_character_play_button(image, play_template)
-    if button is None:
-        return None
-
-    player = read_character_identity(
-        image,
-        hwnd,
-        initial_title,
-        button,
-        ocr=ocr,
-        diagnostics_dir=diagnostics_dir,
-    )
-    if player is None:
-        return None
-    return player, button
-
-
-def read_character_identity(
-    image: np.ndarray,
-    hwnd: int,
-    initial_title: str,
-    button: CharacterButton,
-    *,
-    ocr: RapidOCR,
-    diagnostics_dir: Path | None,
-) -> PlayerWindow | None:
-    """Read a pseudo from a saved selection frame after PLAY was clicked."""
-    pseudo_data = read_selected_pseudo(image, ocr)
-    if pseudo_data is None:
-        return None
-
-    pseudo, ocr_confidence = pseudo_data
-    if diagnostics_dir is not None:
-        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", pseudo)
-        save_character_diagnostic(
-            image,
-            pseudo,
-            ocr_confidence,
-            button,
-            diagnostics_dir / f"character-{safe_name}.png",
-        )
-
-    return PlayerWindow(
-        pseudo=pseudo,
-        ocr_confidence=ocr_confidence,
-        window_handle=hwnd,
-        window_title_before=initial_title,
-        clicked_play=False,
-    )
-
-
-def click_character_play(hwnd: int, button: CharacterButton) -> None:
-    """Activate a character window and click its already-detected PLAY button."""
-    activate_window(hwnd)
-    origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-    click_screen(origin_x + button.click_x, origin_y + button.click_y)
-
-
-def try_process_character_window(
-    hwnd: int,
-    initial_title: str,
-    *,
-    ocr: RapidOCR,
-    play_template: np.ndarray,
-    dry_run: bool,
-    diagnostics_dir: Path | None,
-) -> PlayerWindow | None:
-    """Process a window once without blocking while it is still loading."""
-    ready = try_read_character_window(
-        hwnd,
-        initial_title,
-        ocr=ocr,
-        play_template=play_template,
-        diagnostics_dir=diagnostics_dir,
-    )
-    if ready is None:
-        return None
-    player, button = ready
-    if not dry_run:
-        click_character_play(hwnd, button)
-    return PlayerWindow(
-        pseudo=player.pseudo,
-        ocr_confidence=player.ocr_confidence,
-        window_handle=player.window_handle,
-        window_title_before=player.window_title_before,
-        clicked_play=not dry_run,
-    )
-
-
-def process_character_window(
-    hwnd: int,
-    initial_title: str,
-    *,
-    ocr: RapidOCR,
-    play_template: np.ndarray,
-    selection_timeout: float,
-    dry_run: bool,
-    diagnostics_dir: Path | None,
-) -> PlayerWindow:
-    deadline = time.monotonic() + selection_timeout
-    pseudo_data: tuple[str, float] | None = None
-    button: CharacterButton | None = None
-    image: np.ndarray | None = None
-    origin_x = origin_y = 0
-
-    while time.monotonic() < deadline:
-        image, origin_x, origin_y = capture_window(hwnd)
-        pseudo_data = read_selected_pseudo(image, ocr)
-        button = detect_character_play_button(image, play_template)
-        if pseudo_data is not None and button is not None:
-            break
-        time.sleep(0.5)
-
-    if image is None or pseudo_data is None or button is None:
-        raise RuntimeError(
-            f"Incomplete selection screen for window {hwnd}: "
-            f"name={'yes' if pseudo_data else 'no'}, button={'yes' if button else 'no'}."
-        )
-
-    pseudo, ocr_confidence = pseudo_data
-    if diagnostics_dir is not None:
-        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "_", pseudo)
-        save_character_diagnostic(
-            image,
-            pseudo,
-            ocr_confidence,
-            button,
-            diagnostics_dir / f"character-{safe_name}.png",
-        )
-
-    if not dry_run:
-        activate_window(hwnd)
-        origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-        click_screen(origin_x + button.click_x, origin_y + button.click_y)
-
-    return PlayerWindow(
-        pseudo=pseudo,
-        ocr_confidence=ocr_confidence,
-        window_handle=hwnd,
-        window_title_before=initial_title,
-        clicked_play=not dry_run,
-    )
-
-
 def resolve_group_leader(
     players: list[PlayerWindow],
     configured_leader: str,
@@ -761,18 +399,8 @@ def resolve_group_leader(
     return players[0], players[0].pseudo
 
 
-def players_with_loaded_interfaces(
-    players: list[PlayerWindow],
-    windows: list[tuple[int, str]],
-) -> set[int]:
-    """Return handles whose title confirms that the character entered the game."""
-    titles = {handle: title.strip() for handle, title in windows}
-    loaded: set[int] = set()
-    for player in players:
-        title = titles.get(player.window_handle, "")
-        if title.casefold().startswith(player.pseudo.casefold()):
-            loaded.add(player.window_handle)
-    return loaded
+def character_title_prefix(title: str) -> str:
+    return title.partition(" - ")[0].strip()
 
 
 def restore_connected_players(
@@ -781,79 +409,90 @@ def restore_connected_players(
     *,
     verify_in_game: Callable[[int], bool] | None = None,
 ) -> list[PlayerWindow] | None:
-    """Match every visible in-game window to a previously detected character.
-
-    A complete one-to-one match is required. Partial matches deliberately fall
-    back to the regular launcher and character-selection workflow so a newly
-    selected account or a client that is still loading cannot be skipped.
-    """
+    """Restore the saved order when every window can be matched."""
     saved_players = previous_payload.get("players")
     if not isinstance(saved_players, list) or not saved_players:
         return None
     if len(saved_players) != len(windows):
         return None
 
-    saved_entries: list[tuple[str, float]] = []
-    saved_names: set[str] = set()
+    saved_entries: dict[str, tuple[str, float]] = {}
     for saved in saved_players:
         if not isinstance(saved, dict):
             return None
         pseudo = str(saved.get("pseudo", "")).strip()
-        normalized_pseudo = pseudo.casefold()
-        if not pseudo or normalized_pseudo in saved_names:
+        name = pseudo.casefold()
+        if not pseudo or name in saved_entries:
             return None
-        saved_names.add(normalized_pseudo)
         try:
             confidence = float(saved.get("ocr_confidence", 1.0))
         except (TypeError, ValueError):
             confidence = 1.0
-        saved_entries.append((pseudo, confidence))
+        saved_entries[name] = (pseudo, confidence)
 
-    unused_windows = dict(windows)
-    matched_windows: dict[str, tuple[int, str]] = {}
-    for pseudo, _confidence in saved_entries:
-        matches = [
-            (handle, title)
-            for handle, title in unused_windows.items()
-            if title.split(" - ", 1)[0].strip().casefold() == pseudo.casefold()
-        ]
-        if len(matches) > 1:
+    matches: dict[str, tuple[int, str]] = {}
+    generic_window: tuple[int, str] | None = None
+    for handle, title in dict(windows).items():
+        name = character_title_prefix(title).casefold()
+        if name in saved_entries:
+            if name in matches:
+                return None
+            matches[name] = (handle, title)
+        elif generic_window is None and (name == "dofus" or name.startswith("dofus ")):
+            generic_window = (handle, title)
+        else:
             return None
-        if matches:
-            handle, title = matches[0]
-            matched_windows[pseudo.casefold()] = (handle, title)
-            unused_windows.pop(handle)
 
-    unmatched_players = [
-        pseudo
-        for pseudo, _confidence in saved_entries
-        if pseudo.casefold() not in matched_windows
+    missing_names = saved_entries.keys() - matches.keys()
+    if missing_names:
+        if len(missing_names) != 1 or generic_window is None or verify_in_game is None:
+            return None
+        if not verify_in_game(generic_window[0]):
+            return None
+        matches[missing_names.pop()] = generic_window
+
+    return [
+        PlayerWindow(pseudo, confidence, *matches[name], clicked_play=False)
+        for name, (pseudo, confidence) in saved_entries.items()
     ]
-    if unmatched_players or unused_windows:
-        if (
-            len(unmatched_players) != 1
-            or len(unused_windows) != 1
-            or verify_in_game is None
-        ):
-            return None
-        handle, title = next(iter(unused_windows.items()))
-        if not verify_in_game(handle):
-            return None
-        matched_windows[unmatched_players[0].casefold()] = (handle, title)
 
-    restored: list[PlayerWindow] = []
-    for pseudo, confidence in saved_entries:
-        handle, title = matched_windows[pseudo.casefold()]
-        restored.append(
-            PlayerWindow(
-                pseudo=pseudo,
-                ocr_confidence=confidence,
-                window_handle=handle,
-                window_title_before=title,
-                clicked_play=False,
+
+def players_from_window_titles(windows: list[tuple[int, str]]) -> list[PlayerWindow] | None:
+    """Identify a fresh roster only when all titles have distinct character names."""
+    players = []
+    names = set()
+    for handle, title in windows:
+        pseudo = character_title_prefix(title)
+        name = pseudo.casefold()
+        if not PLAYER_NAME_PATTERN.fullmatch(pseudo) or name == "dofus" or name in names:
+            return None
+        names.add(name)
+        players.append(PlayerWindow(pseudo, 1.0, handle, title, clicked_play=False))
+    return players
+
+
+def wait_for_connected_players(
+    previous_payload: dict[str, object],
+    windows: list[tuple[int, str]],
+    *,
+    deadline: float,
+) -> list[PlayerWindow]:
+    """Keep the original handles and order while waiting for their in-game titles."""
+    handles = [handle for handle, _ in windows]
+    while True:
+        if windows and len(windows) == len(handles):
+            players = restore_connected_players(
+                previous_payload, windows, verify_in_game=window_has_loaded_game_interface
             )
-        )
-    return restored
+            if players is None:
+                players = players_from_window_titles(windows)
+            if players is not None:
+                return players
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Could not identify every character from its in-game window title.")
+        time.sleep(0.5)
+        titles = dict(list_dofus_windows())
+        windows = [(handle, titles[handle]) for handle in handles if handle in titles]
 
 
 def window_has_loaded_game_interface(hwnd: int) -> bool:
@@ -862,48 +501,49 @@ def window_has_loaded_game_interface(hwnd: int) -> bool:
     return detect_chat_bar(image) is not None
 
 
-def wait_for_game_interfaces(
-    players: list[PlayerWindow],
-    *,
-    timeout: float,
-    poll_interval: float = 0.20,
-) -> None:
-    """Wait without changing focus until every Dofus client is in the game UI."""
-    expected = {player.window_handle for player in players}
-    deadline = time.monotonic() + max(1.0, timeout)
-    previous_loaded: set[int] = set()
-    while time.monotonic() < deadline:
-        loaded = players_with_loaded_interfaces(players, list_dofus_windows())
-        if loaded != previous_loaded:
-            print(
-                f"Game interfaces ready: {len(loaded)}/{len(expected)}.",
-                flush=True,
-            )
-            previous_loaded = loaded
-        if loaded == expected:
-            return
-        time.sleep(max(0.05, poll_interval))
-    missing = ", ".join(
-        player.pseudo for player in players if player.window_handle not in previous_loaded
-    )
-    raise TimeoutError(f"Game interface did not become ready for: {missing}.")
-
-
 def invitation_attempt_timeouts(final_timeout: float) -> tuple[float, ...]:
     """Return one fast probe and one bounded retry."""
     return 3.0, max(3.0, min(7.0, float(final_timeout)))
+
+
+def _accept_pending_invitations(
+    targets: list[PlayerWindow],
+    invitations_by_handle: dict[int, dict[str, object]],
+    *,
+    timeout: float,
+    poll_interval: float,
+    ocr: RapidOCR | None,
+) -> tuple[list[PlayerWindow], float]:
+    """Record confirmed clicks and return the targets still awaiting an invitation."""
+    missing = []
+    elapsed = 0.0
+    for target in targets:
+        started = time.monotonic()
+        try:
+            button = accept_group_invitation(
+                target, timeout=timeout, poll_interval=poll_interval, ocr=ocr
+            )
+        except TimeoutError:
+            missing.append(target)
+        else:
+            invitation = invitations_by_handle[target.window_handle]
+            invitation["accepted"] = True
+            invitation["accept_confidence"] = round(button.confidence, 5)
+            print(f"  {target.pseudo} accepted ({button.confidence:.0%}).", flush=True)
+        elapsed += time.monotonic() - started
+    return missing, elapsed
 
 
 def invite_group_members(
     leader: PlayerWindow,
     targets: list[PlayerWindow],
     *,
-    ocr: RapidOCR,
+    ocr: RapidOCR | None = None,
     chat_timeout: float,
     invitation_timeout: float,
 ) -> tuple[list[dict[str, object]], float, float]:
     """Invite every target and retry only characters still missing."""
-    invitations = [
+    invitations: list[dict[str, object]] = [
         {
             "target": target.pseudo,
             "command": f"/invite {target.pseudo}",
@@ -941,31 +581,11 @@ def invite_group_members(
         # short visual check. This avoids duplicate /invite commands when the
         # panel appeared just after the previous probe ended.
         if attempt > 1:
-            still_missing: list[PlayerWindow] = []
-            for target in pending_targets:
-                invitation = invitations_by_handle[target.window_handle]
-                accept_started = time.monotonic()
-                try:
-                    button = accept_group_invitation(
-                        target,
-                        ocr=ocr,
-                        timeout=min(1.25, accept_timeout),
-                        poll_interval=0.18,
-                    )
-                except TimeoutError:
-                    accept_seconds += time.monotonic() - accept_started
-                    still_missing.append(target)
-                    continue
-
-                accept_seconds += time.monotonic() - accept_started
-                invitation["accepted"] = True
-                invitation["accept_confidence"] = round(button.confidence, 5)
-                print(
-                    f"  Late invitation accepted for {target.pseudo}; "
-                    "reinvitation skipped.",
-                    flush=True,
-                )
-            pending_targets = still_missing
+            pending_targets, elapsed = _accept_pending_invitations(
+                pending_targets, invitations_by_handle,
+                timeout=min(1.25, accept_timeout), poll_interval=0.18, ocr=ocr,
+            )
+            accept_seconds += elapsed
             if not pending_targets:
                 break
 
@@ -995,35 +615,11 @@ def invite_group_members(
 
         # All invitations now exist before focus leaves the leader. Walk the
         # target windows only after the complete command batch was submitted.
-        failed_this_pass: list[PlayerWindow] = []
-        for target in pending_targets:
-            invitation = invitations_by_handle[target.window_handle]
-            accept_started = time.monotonic()
-            try:
-                button = accept_group_invitation(
-                    target,
-                    ocr=ocr,
-                    timeout=accept_timeout,
-                )
-            except TimeoutError:
-                accept_seconds += time.monotonic() - accept_started
-                failed_this_pass.append(target)
-                print(
-                    f"  Invitation not confirmed for {target.pseudo}; "
-                    "queued for reinvitation.",
-                    flush=True,
-                )
-                continue
-
-            accept_seconds += time.monotonic() - accept_started
-            invitation["accepted"] = True
-            invitation["accept_confidence"] = round(button.confidence, 5)
-            print(
-                f"  {target.pseudo} accepted ({button.confidence:.0%}).",
-                flush=True,
-            )
-
-        pending_targets = failed_this_pass
+        pending_targets, elapsed = _accept_pending_invitations(
+            pending_targets, invitations_by_handle,
+            timeout=accept_timeout, poll_interval=0.35, ocr=ocr,
+        )
+        accept_seconds += elapsed
         if pending_targets and group_roster_is_complete(leader, len(targets) + 1):
             for target in pending_targets:
                 invitation = invitations_by_handle[target.window_handle]
@@ -1054,7 +650,7 @@ def run_group_invitation_phase(
     players: list[PlayerWindow],
     *,
     configured_leader: str,
-    ocr: RapidOCR,
+    ocr: RapidOCR | None = None,
     chat_timeout: float,
     invitation_timeout: float,
     post_login_delay: float,
@@ -1071,13 +667,6 @@ def run_group_invitation_phase(
     ]
     phase_started = time.monotonic()
     phase_timings: dict[str, object] = {}
-    print("Waiting for all game interfaces before invitations...", flush=True)
-    interfaces_started = time.monotonic()
-    wait_for_game_interfaces(players, timeout=chat_timeout)
-    phase_timings["game_interfaces_ready_seconds"] = round(
-        time.monotonic() - interfaces_started,
-        3,
-    )
     settle_delay = max(0.0, float(post_login_delay))
     if settle_delay:
         print(
@@ -1091,7 +680,7 @@ def run_group_invitation_phase(
             3,
         )
 
-    print(f"Waiting for {leader.pseudo} to enter the game...", flush=True)
+    print(f"Forming the group with {leader.pseudo} as leader...", flush=True)
     invitations, send_seconds, accept_seconds = invite_group_members(
         leader,
         targets,
@@ -1155,233 +744,30 @@ def login_characters(
     invite_others: bool = True,
     chat_timeout: float = 180.0,
     invitation_timeout: float = 60.0,
-    post_login_delay: float = 0.35,
+    post_login_delay: float = 0.0,
 ) -> list[PlayerWindow]:
+    """Identify in-game clients and form their group.
+
+    assets_dir and diagnostics_dir are accepted for older workflow callers.
+    """
     workflow_started = time.monotonic()
     timings: dict[str, object] = {}
-    # Load OCR models in parallel while Dofus/Ankama starts.
-    previous_payload: dict[str, object] = {}
-    if output_path.is_file():
-        try:
-            loaded_payload = json.loads(output_path.read_text(encoding="utf-8"))
-            if isinstance(loaded_payload, dict):
-                previous_payload = loaded_payload
-        except (OSError, ValueError):
-            previous_payload = {}
+    previous_payload = load_json(output_path, {})
     saved_count = previous_payload.get("account_count")
     expected_count = int(saved_count) if isinstance(saved_count, int) and saved_count > 0 else None
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="rapidocr") as executor:
-        ocr_future = executor.submit(RapidOCR)
-        windows_started = time.monotonic()
-        windows = wait_for_dofus_windows(
-            initial_wait=initial_wait,
-            expected_count=expected_count,
-        )
-        timings["windows_ready_seconds"] = round(
-            time.monotonic() - windows_started, 3
-        )
-        print(
-            f"{len(windows)} window(s) ready in {timings['windows_ready_seconds']:.3f}s.",
-            flush=True,
-        )
-        ocr = ocr_future.result()
-
-    connected_players = restore_connected_players(
-        previous_payload,
-        windows,
-        verify_in_game=window_has_loaded_game_interface,
+    windows = wait_for_dofus_windows(initial_wait=initial_wait, expected_count=expected_count)
+    timings["windows_ready_seconds"] = round(time.monotonic() - workflow_started, 3)
+    identification_started = time.monotonic()
+    players = wait_for_connected_players(
+        previous_payload, windows, deadline=identification_started + selection_timeout
     )
-    if connected_players is not None:
-        print(
-            f"All {len(connected_players)} known character(s) are already in game; "
-            "skipping launcher and PLAY steps.",
-            flush=True,
-        )
-        timings.update(
-            {
-                "already_connected": True,
-                "character_play_clicks_seconds": 0.0,
-                "character_play_sequence_seconds": 0.0,
-                "characters_total_seconds": 0.0,
-                "startup_buttons_clicked": 0,
-                "characters": [],
-            }
-        )
-        invitations: list[dict[str, object]] = []
-        if invite_others and not dry_run:
-            leader, invitations, invitation_timings = run_group_invitation_phase(
-                connected_players,
-                configured_leader=leader,
-                ocr=ocr,
-                chat_timeout=chat_timeout,
-                invitation_timeout=invitation_timeout,
-                post_login_delay=0.0,
-            )
-            timings.update(invitation_timings)
-        save_workflow_result(
-            output_path,
-            players=connected_players,
-            leader=leader,
-            invitations=invitations,
-            timings=timings,
-            workflow_started=workflow_started,
-        )
-        return connected_players
-
-    template = cv2.imread(str(assets_dir / "dofus-character-play-button.png"))
-    if template is None:
-        raise RuntimeError("Character PLAY button template was not found.")
-
-    players: list[PlayerWindow] = []
-    character_timings: list[dict[str, object]] = []
-    character_phase_started = time.monotonic()
-    pending = [(index, hwnd, title) for index, (hwnd, title) in enumerate(windows, start=1)]
-    processing_seconds = {hwnd: 0.0 for _, hwnd, _ in pending}
-    captured_selections: list[
-        tuple[int, int, str, np.ndarray, CharacterButton, float]
-    ] = []
-    startup_clicked: set[int] = set()
-    play_click_seconds = 0.0
-    first_play_click_at: float | None = None
-    last_play_click_at: float | None = None
-    deadline = character_phase_started + selection_timeout
-    print(f"Scanning {len(windows)} character-selection screen(s)...", flush=True)
-    cursor = 0
-    while pending and time.monotonic() < deadline:
-        index, hwnd, title = pending[cursor]
-        attempt_started = time.monotonic()
-        image, _, _ = capture_window(hwnd, settle_delay=0.06)
-        button = detect_character_play_button(image, template)
-        processing_seconds[hwnd] += time.monotonic() - attempt_started
-
-        if button is not None:
-            clicked_at = time.monotonic()
-            if first_play_click_at is None:
-                first_play_click_at = clicked_at
-            click_started = time.monotonic()
-            if not dry_run:
-                click_character_play(hwnd, button)
-            play_click_seconds += time.monotonic() - click_started
-            last_play_click_at = time.monotonic()
-            ready_after = time.monotonic() - character_phase_started
-            captured_selections.append(
-                (index, hwnd, title, image, button, ready_after)
-            )
-            print(
-                f"  Window {index}: character PLAY "
-                f"{'clicked' if not dry_run else 'detected'} "
-                f"at +{ready_after:.3f}s",
-                flush=True,
-            )
-            pending.pop(cursor)
-            if pending:
-                cursor %= len(pending)
-            continue
-
-        if hwnd not in startup_clicked:
-            # A grey central button means that this window is still loading.
-            # Stay on it instead of visibly cycling through every account.
-            startup_button = detect_start_play_button(image, None)
-            if startup_button is not None:
-                if not dry_run:
-                    activate_window(hwnd)
-                    origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-                    click_screen(
-                        origin_x + startup_button.click_x,
-                        origin_y + startup_button.click_y,
-                    )
-                startup_clicked.add(hwnd)
-                print(
-                    f"  Window {index}: central PLAY "
-                    f"{'clicked' if not dry_run else 'detected'} "
-                    f"({startup_button.confidence:.0%}).",
-                    flush=True,
-                )
-                # Start every account rapidly before waiting for character
-                # selection on the first one.
-                cursor = (cursor + 1) % len(pending)
-                continue
-
-        not_started_elsewhere = any(
-            candidate_hwnd not in startup_clicked
-            for _, candidate_hwnd, _ in pending
-            if candidate_hwnd != hwnd
-        )
-        if hwnd in startup_clicked and not_started_elsewhere:
-            cursor = (cursor + 1) % len(pending)
-            continue
-        time.sleep(0.06)
-
-    if pending:
-        handles = ", ".join(str(hwnd) for _, hwnd, _ in pending)
-        raise RuntimeError(f"Selection screens incomplete after {selection_timeout:.0f}s: {handles}")
-
-    # OCR is intentionally deferred until every PLAY click has been issued. It
-    # can take several seconds per image, but no longer spaces out the clicks.
-    print("Reading character names from saved selection frames...", flush=True)
-    for index, hwnd, title, image, button, ready_after in captured_selections:
-        recognition_started = time.monotonic()
-        player = read_character_identity(
-            image,
-            hwnd,
-            title,
-            button,
-            ocr=ocr,
-            diagnostics_dir=diagnostics_dir,
-        )
-        if player is None:
-            raise RuntimeError(f"Character name could not be read for window {index}.")
-        if any(
-            existing.pseudo.casefold() == player.pseudo.casefold()
-            for existing in players
-        ):
-            raise RuntimeError(f"Duplicate OCR character name: {player.pseudo}")
-        players.append(
-            PlayerWindow(
-                pseudo=player.pseudo,
-                ocr_confidence=player.ocr_confidence,
-                window_handle=player.window_handle,
-                window_title_before=player.window_title_before,
-                clicked_play=not dry_run,
-            )
-        )
-        character_timings.append(
-            {
-                "pseudo": player.pseudo,
-                "ready_after_seconds": round(ready_after, 3),
-                "processing_seconds": round(processing_seconds[hwnd], 3),
-                "recognition_seconds": round(
-                    time.monotonic() - recognition_started,
-                    3,
-                ),
-            }
-        )
-        print(f"  Window {index}: {player.pseudo} ({player.ocr_confidence:.0%}).", flush=True)
-
-    timings["character_play_clicks_seconds"] = round(play_click_seconds, 3)
-    timings["character_play_sequence_seconds"] = round(
-        (last_play_click_at - first_play_click_at)
-        if first_play_click_at is not None and last_play_click_at is not None
-        else 0.0,
-        3,
-    )
-    print(
-        f"Clicked {len(players)} character PLAY button(s) in "
-        f"{timings['character_play_clicks_seconds']:.3f}s.",
-        flush=True,
-    )
-    timings["characters_total_seconds"] = round(
-        time.monotonic() - character_phase_started, 3
-    )
-    timings["startup_buttons_clicked"] = len(startup_clicked) if not dry_run else 0
-    timings["characters"] = character_timings
-
+    timings["game_interfaces_ready_seconds"] = round(time.monotonic() - identification_started, 3)
+    timings.update(already_connected=True, startup_buttons_clicked=0)
     invitations: list[dict[str, object]] = []
     if invite_others and not dry_run:
         leader, invitations, invitation_timings = run_group_invitation_phase(
             players,
             configured_leader=leader,
-            ocr=ocr,
             chat_timeout=chat_timeout,
             invitation_timeout=invitation_timeout,
             post_login_delay=post_login_delay,
@@ -1410,8 +796,9 @@ def test_saved_image(
     if image is None or template is None:
         print("Screenshot or template is unreadable.")
         return 2
-    ocr = RapidOCR()
-    pseudo_data = read_selected_pseudo(image, ocr)
+    from rapidocr import RapidOCR
+
+    pseudo_data = read_selected_pseudo(image, RapidOCR())
     button = detect_character_play_button(image, template)
     if pseudo_data is None or button is None:
         print(f"Failure: character_name={pseudo_data}, button={button}")
@@ -1449,6 +836,8 @@ def test_start_image(image_path: Path) -> int:
     if image is None:
         print(f"Capture illisible : {image_path}")
         return 2
+    from rapidocr import RapidOCR
+
     button = detect_start_play_button(image, RapidOCR())
     if button is None:
         print("Central PLAY button was not detected.")
@@ -1475,9 +864,8 @@ def accept_saved_invitations(output_path: Path, timeout: float) -> int:
         str(item.get("target", "")).casefold(): item
         for item in payload.get("invitations", [])
     }
-    ocr = RapidOCR()
     for target in targets:
-        button = accept_group_invitation(target, ocr=ocr, timeout=timeout)
+        button = accept_group_invitation(target, timeout=timeout)
         invitation = invitations_by_target.setdefault(
             target.pseudo.casefold(),
             {"target": target.pseudo, "command": f"/invite {target.pseudo}", "sent": True},
@@ -1495,10 +883,14 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(__file__).with_name("players.json"))
     parser.add_argument("--assets-dir", type=Path, default=DEFAULT_ASSETS)
-    parser.add_argument("--diagnostics-dir", type=Path, default=Path(__file__).with_name("character-diagnostics"))
+    # Older toolbar versions passed this option for character-selection captures.
+    parser.add_argument("--diagnostics-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="read and validate without clicking")
     parser.add_argument("--initial-wait", type=float, default=0.0)
-    parser.add_argument("--selection-timeout", type=float, default=120.0)
+    parser.add_argument(
+        "--identification-timeout", "--selection-timeout", type=float, default=120.0,
+        help="seconds to wait for the in-game character names",
+    )
     parser.add_argument(
         "--leader",
         default="",
@@ -1507,7 +899,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--skip-invites", action="store_true", help="do not send invitations")
     parser.add_argument("--chat-timeout", type=float, default=180.0)
     parser.add_argument("--invitation-timeout", type=float, default=60.0)
-    parser.add_argument("--post-login-delay", type=float, default=0.35)
+    parser.add_argument("--post-login-delay", type=float, default=0.0)
     parser.add_argument("--image", type=Path, help="test a screenshot without controlling Windows")
     parser.add_argument("--start-image", type=Path, help="test central PLAY on a screenshot")
     parser.add_argument("--invitation-image", type=Path, help="test ACCEPT on a screenshot")
@@ -1537,11 +929,9 @@ def main() -> int:
     try:
         players = login_characters(
             output_path=args.output,
-            assets_dir=args.assets_dir,
             dry_run=args.dry_run,
-            diagnostics_dir=args.diagnostics_dir,
             initial_wait=args.initial_wait,
-            selection_timeout=args.selection_timeout,
+            selection_timeout=args.identification_timeout,
             leader=args.leader,
             invite_others=not args.skip_invites,
             chat_timeout=args.chat_timeout,

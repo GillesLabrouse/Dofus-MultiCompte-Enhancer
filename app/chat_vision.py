@@ -38,6 +38,10 @@ __all__ = [
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+PW_CLIENTONLY = 0x01
+PW_RENDERFULLCONTENT = 0x02
+DIB_RGB_COLORS = 0
 user32.WindowFromPoint.argtypes = [wintypes.POINT]
 user32.WindowFromPoint.restype = wintypes.HWND
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
@@ -85,6 +89,31 @@ class RECT(ctypes.Structure):
 
 class POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+user32.PrintWindow.restype = wintypes.BOOL
+gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+gdi32.CreateCompatibleDC.restype = wintypes.HDC
+gdi32.CreateDIBSection.argtypes = [
+    wintypes.HDC, ctypes.POINTER(BITMAPINFOHEADER), wintypes.UINT,
+    ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+]
+gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi32.SelectObject.restype = wintypes.HGDIOBJ
+gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
 
 
 ULONG_PTR = ctypes.c_size_t
@@ -414,16 +443,55 @@ def get_client_geometry(hwnd: int) -> tuple[int, int, int, int]:
     return origin.x, origin.y, width, height
 
 
+def _render_client(hwnd: int, width: int, height: int) -> np.ndarray | None:
+    """Render the client alone, including content hidden behind the toolbar."""
+    dc = gdi32.CreateCompatibleDC(None)
+    if not dc:
+        return None
+    bitmap = previous = None
+    try:
+        # A top-down 32-bit RGB DIB has no palette or row padding.
+        info = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), width, -height, 1, 32)
+        address = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(dc, ctypes.byref(info), DIB_RGB_COLORS,
+                                        ctypes.byref(address), None, 0)
+        if not bitmap or not address.value:
+            return None
+        previous = gdi32.SelectObject(dc, bitmap)
+        if not previous or not user32.PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT):
+            return None
+        gdi32.GdiFlush()
+        buffer = (ctypes.c_ubyte * (width * height * 4)).from_address(address.value)
+        bgr = np.ctypeslib.as_array(buffer).reshape(height, width, 4)[:, :, :3]
+        # Some renderers report success but only return a uniform bitmap.
+        if np.ptp(bgr[::16, ::16]) == 0:
+            return None
+        return bgr.copy()
+    finally:
+        if previous:
+            gdi32.SelectObject(dc, previous)
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(dc)
+
+
 def capture_window(
     hwnd: int,
     *,
     settle_delay: float = 0.20,
+    include_overlays: bool = True,
 ) -> tuple[np.ndarray, int, int]:
     activate_window(hwnd)
     # Selection scans use a shorter delay for rapid window-to-window clicks;
     # ordinary visual detection retains the safer 200 ms default.
     time.sleep(max(0.0, settle_delay))
     left, top, width, height = get_client_geometry(hwnd)
+    if not include_overlays:
+        image = _render_client(hwnd, width, height)
+        current = get_client_geometry(hwnd)
+        if image is not None and current == (left, top, width, height):
+            return image, left, top
+        left, top, width, height = current
     with mss.MSS() as screen:
         pixels = np.asarray(
             screen.grab({"left": left, "top": top, "width": width, "height": height})

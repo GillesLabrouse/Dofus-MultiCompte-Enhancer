@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import cv2
@@ -26,6 +27,39 @@ class FakeOcr:
 
     def __call__(self, _image: np.ndarray) -> SimpleNamespace:
         return self.result
+
+
+@pytest.mark.parametrize(
+    ("include_overlays", "rendered", "moved", "expected_pixel"),
+    [(False, True, False, 32), (False, False, False, 96),
+     (False, True, True, 96), (True, True, False, 96)],
+)
+def test_capture_uses_an_isolated_frame_only_for_a_stable_requested_client(
+    monkeypatch, include_overlays, rendered, moved, expected_pixel,
+):
+    origin = (80, 60, 10, 8)
+    final = (130, 75, 10, 8) if moved else origin
+    bounds = iter([origin, final])
+    client = np.full((8, 10, 3), 32, dtype=np.uint8)
+    desktop = np.full((8, 10, 4), 96, dtype=np.uint8)
+
+    def grab(region):
+        assert region == dict(zip(("left", "top", "width", "height"), final, strict=True))
+        return desktop
+
+    def render(hwnd, width, height):
+        assert not include_overlays
+        assert (hwnd, width, height) == (42, 10, 8)
+        return client if rendered else None
+
+    monkeypatch.setattr(chat_vision, "activate_window", lambda _hwnd: None)
+    monkeypatch.setattr(chat_vision, "get_client_geometry", lambda _hwnd: next(bounds))
+    monkeypatch.setattr(chat_vision, "_render_client", render)
+    monkeypatch.setattr(chat_vision.mss, "MSS", lambda: nullcontext(SimpleNamespace(grab=grab)))
+    frame, x, y = chat_vision.capture_window(42, settle_delay=0, include_overlays=include_overlays)
+    assert (x, y) == final[:2]
+    assert frame.shape == client.shape
+    assert (frame == expected_pixel).all()
 
 
 def test_chat_bar_detects_saturated_status_dot_over_dark_bar() -> None:

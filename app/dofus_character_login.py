@@ -199,14 +199,14 @@ def group_roster_is_complete(
     leader: PlayerWindow,
     expected_count: int,
 ) -> bool:
-    """Confirm an already formed group on two stable leader frames."""
+    """Confirm membership on two client frames, clear of the toolbar's status popup."""
     if expected_count <= 1:
         return True
-    image, _, _ = capture_window(leader.window_handle, settle_delay=0.04)
+    image, _, _ = capture_window(leader.window_handle, settle_delay=0.04, include_overlays=False)
     if detect_group_member_count(image) < expected_count:
         return False
     time.sleep(0.06)
-    image, _, _ = capture_window(leader.window_handle, settle_delay=0.02)
+    image, _, _ = capture_window(leader.window_handle, settle_delay=0.02, include_overlays=False)
     return detect_group_member_count(image) >= expected_count
 
 

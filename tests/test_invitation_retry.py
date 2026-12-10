@@ -214,9 +214,13 @@ def test_invitation_timeouts_keep_fast_probes_and_safe_final_wait() -> None:
 )
 def test_roster_rechecks_only_a_full_first_frame(monkeypatch, counts, expected_complete) -> None:
     frames = iter(counts)
-    monkeypatch.setattr(
-        dofus_character_login, "capture_window", lambda *_args, **kwargs: (next(frames), 0, 0)
-    )
+
+    def capture(hwnd, *, settle_delay, include_overlays):
+        assert hwnd == 101
+        assert include_overlays is False
+        return next(frames), 0, 0
+
+    monkeypatch.setattr(dofus_character_login, "capture_window", capture)
     monkeypatch.setattr(dofus_character_login, "detect_group_member_count", lambda count: count)
     monkeypatch.setattr(dofus_character_login.time, "sleep", lambda _seconds: None)
     leader = dofus_character_login.PlayerWindow("Leader", 1.0, 101, "Leader - Cra", False)

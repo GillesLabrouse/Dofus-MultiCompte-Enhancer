@@ -38,6 +38,11 @@ __all__ = [
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+user32.WindowFromPoint.argtypes = [wintypes.POINT]
+user32.WindowFromPoint.restype = wintypes.HWND
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+GA_ROOT = 2
 SW_RESTORE = 9
 HWND_TOP = 0
 SWP_NOSIZE = 0x0001
@@ -375,6 +380,12 @@ def click_and_type(screen_x: int, screen_y: int, text: str, send: bool) -> None:
     send_inputs(*unicode_events(text))
     if send:
         send_inputs(keyboard_event(VK_RETURN), keyboard_event(VK_RETURN, key_up=True))
+
+
+def window_owns_screen_point(hwnd: int, screen_x: int, screen_y: int) -> bool:
+    """Resolve the actual mouse target, including child controls and overlays."""
+    hit = user32.WindowFromPoint(wintypes.POINT(screen_x, screen_y))
+    return bool(hit and user32.GetAncestor(hit, GA_ROOT) == hwnd)
 
 
 def click_screen(screen_x: int, screen_y: int) -> None:

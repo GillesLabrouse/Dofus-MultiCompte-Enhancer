@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 import ankama_launcher
+from launcher_discovery import DEFAULT_LAUNCHER, LauncherKind, LauncherWindow
 import chat_vision
 import dofus_character_login
 from chat_vision import detect_chat_bar
@@ -303,6 +304,30 @@ def test_start_play_rejects_gray_loading_state() -> None:
     assert detect_start_play_button(image, FakeOcr(["JOUER"], [0.99])) is None
 
 
+def test_legacy_detector_recognizes_the_original_ready_button(tmp_path, monkeypatch) -> None:
+    assets = ankama_launcher.DEFAULT_ASSETS
+    preview = cv2.imread(str(assets / "ankama-play-preview.png"))
+    button_image = cv2.resize(preview, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    window = np.zeros((600, 1280, 3), dtype=np.uint8)
+    window[80:185, 40:420] = button_image
+
+    button = ankama_launcher.LegacyDetector(assets).detect(window)
+
+    assert button is not None
+    assert 218 <= button.click_x <= 237
+    assert 115 <= button.click_y <= 130
+
+    # The v0.5.0 screenshot CLI also accepted a folder with legacy-only assets.
+    for template in ("ankama-play-people.png", "ankama-play-text.png"):
+        (tmp_path / template).write_bytes((assets / template).read_bytes())
+    screenshot = tmp_path / "legacy-window.png"
+    assert cv2.imwrite(str(screenshot), window)
+    monkeypatch.setattr(ankama_launcher, "parse_arguments", lambda: SimpleNamespace(
+        image=screenshot, assets_dir=tmp_path, diagnostic=None,
+    ))
+    assert ankama_launcher.main() == 0
+
+
 def test_launcher_live_scans_cache_templates_and_use_short_settle(monkeypatch) -> None:
     image = np.zeros((600, 1000, 3), dtype=np.uint8)
     template = np.zeros((12, 24, 3), dtype=np.uint8)
@@ -314,8 +339,11 @@ def test_launcher_live_scans_cache_templates_and_use_short_settle(monkeypatch) -
     monkeypatch.setattr(
         ankama_launcher,
         "ensure_launcher_window",
-        lambda _path: (101, "Ankama Launcher"),
+        lambda _path: LauncherWindow(101, "Ankama Launcher", LauncherKind.LEGACY, DEFAULT_LAUNCHER),
     )
+    monkeypatch.setattr(ankama_launcher, "is_launcher_window", lambda _window: True)
+    monkeypatch.setattr(ankama_launcher, "get_client_geometry", lambda _: (0, 0, 1000, 600))
+    monkeypatch.setattr(ankama_launcher, "window_owns_screen_point", lambda *_args: True)
     monkeypatch.setattr(ankama_launcher, "load_template", lambda _path: template)
     monkeypatch.setattr(
         ankama_launcher,

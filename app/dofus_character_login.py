@@ -288,6 +288,7 @@ def wait_for_dofus_windows(
     launch_wait: float = 180.0,
     stability_wait: float = 2.0,
     expected_count: int | None = None,
+    dry_run: bool = False,
 ) -> list[tuple[int, str]]:
     """Detect the selected account count from the windows Ankama launches.
 
@@ -324,8 +325,11 @@ def wait_for_dofus_windows(
         expected_count is not None and len(windows) < expected_count
     )
     if should_launch:
-        print("Starting the selected Ankama accounts.", flush=True)
-        launch_dofus(poll_interval=0.15)
+        print("Looking for PLAY in Ankama Launcher.", flush=True)
+        launch_dofus(poll_interval=0.15, dry_run=dry_run)
+        if dry_run:
+            print("Launcher PLAY detected. The dry run ends before starting any clients.", flush=True)
+            return []
         print("Launcher clicked; waiting for Dofus windows...", flush=True)
 
     deadline = time.monotonic() + launch_wait
@@ -755,16 +759,22 @@ def login_characters(
     previous_payload = load_json(output_path, {})
     saved_count = previous_payload.get("account_count")
     expected_count = int(saved_count) if isinstance(saved_count, int) and saved_count > 0 else None
-    windows = wait_for_dofus_windows(initial_wait=initial_wait, expected_count=expected_count)
+    windows = wait_for_dofus_windows(
+        initial_wait=initial_wait, expected_count=expected_count, dry_run=dry_run
+    )
+    if dry_run and not windows:
+        return []
     timings["windows_ready_seconds"] = round(time.monotonic() - workflow_started, 3)
     identification_started = time.monotonic()
     players = wait_for_connected_players(
         previous_payload, windows, deadline=identification_started + selection_timeout
     )
+    if dry_run:
+        return players
     timings["game_interfaces_ready_seconds"] = round(time.monotonic() - identification_started, 3)
     timings.update(already_connected=True, startup_buttons_clicked=0)
     invitations: list[dict[str, object]] = []
-    if invite_others and not dry_run:
+    if invite_others:
         leader, invitations, invitation_timings = run_group_invitation_phase(
             players,
             configured_leader=leader,
@@ -885,7 +895,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--assets-dir", type=Path, default=DEFAULT_ASSETS)
     # Older toolbar versions passed this option for character-selection captures.
     parser.add_argument("--diagnostics-dir", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--dry-run", action="store_true", help="read and validate without clicking")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="read and validate without clicking")
     parser.add_argument("--initial-wait", type=float, default=0.0)
     parser.add_argument(
         "--identification-timeout", "--selection-timeout", type=float, default=120.0,
@@ -903,7 +914,7 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--image", type=Path, help="test a screenshot without controlling Windows")
     parser.add_argument("--start-image", type=Path, help="test central PLAY on a screenshot")
     parser.add_argument("--invitation-image", type=Path, help="test ACCEPT on a screenshot")
-    parser.add_argument("--accept-pending", action="store_true", help="accept invitations already received")
+    mode.add_argument("--accept-pending", action="store_true", help="accept invitations already received")
     parser.add_argument("--diagnostic", type=Path, help="diagnostic output for --image")
     return parser.parse_args()
 
@@ -941,7 +952,10 @@ def main() -> int:
     except (RuntimeError, TimeoutError) as error:
         print(str(error))
         return 1
-    print(f"Done: {len(players)} character names saved to {args.output}.")
+    if args.dry_run:
+        print(f"Dry run complete ({len(players)} in-game characters identified).")
+    else:
+        print(f"Done: {len(players)} character names saved to {args.output}.")
     return 0
 
 

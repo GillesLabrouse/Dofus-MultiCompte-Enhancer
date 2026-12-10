@@ -1,15 +1,8 @@
-"""Open Ankama Launcher, wait for the PLAY button, then start Dofus.
-
-Detection requires two visual anchors at once: the PLAY label and the character
-icon to its left. An update can therefore replace the button temporarily without
-causing an incorrect click.
-"""
+"""Start Dofus using the preferred installed Ankama launcher."""
 
 from __future__ import annotations
 
 import argparse
-import os
-import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,19 +11,22 @@ import cv2
 import numpy as np
 
 from chat_vision import (
-    activate_window,
     capture_window,
     click_screen,
     get_client_geometry,
-    list_matching_windows,
+    window_owns_screen_point,
 )
+from launcher_discovery import (
+    DEFAULT_LAUNCHER as DEFAULT_LAUNCHER,
+    LauncherKind,
+    ensure_launcher_window,
+    is_launcher_window,
+    restart_after_instance_conflict,
+    show_dofus_page,
+)
+from launcher2_vision import Launcher2Button, Launcher2Detector
 
 
-DEFAULT_LAUNCHER = Path(
-    os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
-) / Path(
-    "Programs/Ankama Launcher/Ankama Launcher.exe"
-)
 DEFAULT_ASSETS = Path(__file__).with_name("assets")
 PLAY_BUTTON_SCALES = tuple(float(value) for value in np.linspace(0.65, 1.45, 17))
 FAST_PLAY_BUTTON_SCALES = (1.0, 0.9, 1.1, 0.8, 1.25)
@@ -69,9 +65,10 @@ class PlayButton:
 @dataclass(frozen=True)
 class LaunchResult:
     window_title: str
-    button: PlayButton
+    button: PlayButton | Launcher2Button
     clicked: bool
     waited_seconds: float
+    executable: Path
 
 
 def load_template(path: Path) -> np.ndarray:
@@ -197,50 +194,35 @@ def detect_play_button(
     )
 
 
-def find_launcher_window() -> tuple[int, str] | None:
-    matches = [
-        item
-        for item in list_matching_windows("Ankama Launcher")
-        if item[1].casefold() == "ankama launcher"
-    ]
-    if not matches:
-        return None
-    if len(matches) != 1:
-        titles = ", ".join(title for _, title in matches)
-        raise RuntimeError(f"Multiple Ankama Launcher windows are visible: {titles}")
-    return matches[0]
+class LegacyDetector:
+    def __init__(self, assets_dir: Path) -> None:
+        self.people = load_template(assets_dir / "ankama-play-people.png")
+        self.text = load_template(assets_dir / "ankama-play-text.png")
+        self.people_scales = prepare_multiscale_template(self.people, PLAY_BUTTON_SCALES)
+        self.text_scales = prepare_multiscale_template(self.text, PLAY_BUTTON_SCALES)
+        self.fast_people = select_prepared_scales(self.people_scales, FAST_PLAY_BUTTON_SCALES)
+        self.fast_text = select_prepared_scales(self.text_scales, FAST_PLAY_BUTTON_SCALES)
+        self.last_full_scan = float("-inf")
+
+    def detect(self, image: np.ndarray) -> PlayButton | None:
+        button = detect_play_button(
+            image, self.people, self.text,
+            prepared_people=self.fast_people,
+            prepared_text=self.fast_text,
+        )
+        now = time.monotonic()
+        if button is None and now - self.last_full_scan >= FULL_SCALE_SCAN_INTERVAL:
+            self.last_full_scan = now
+            button = detect_play_button(
+                image, self.people, self.text,
+                prepared_people=self.people_scales, prepared_text=self.text_scales,
+            )
+        return button
 
 
-def ensure_launcher_window(
-    executable: Path = DEFAULT_LAUNCHER,
-    *,
-    launch_timeout: float = 120.0,
-) -> tuple[int, str]:
-    existing = find_launcher_window()
-    if existing is not None:
-        activate_window(existing[0])
-        return existing
-
-    if not executable.is_file():
-        raise RuntimeError(f"Ankama Launcher was not found: {executable}")
-    subprocess.Popen(
-        [str(executable)],
-        close_fds=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-    deadline = time.monotonic() + launch_timeout
-    while time.monotonic() < deadline:
-        window = find_launcher_window()
-        if window is not None:
-            activate_window(window[0])
-            return window
-        time.sleep(0.20)
-    raise TimeoutError("Ankama Launcher did not expose a window before the timeout.")
-
-
-def save_button_diagnostic(image: np.ndarray, button: PlayButton, path: Path) -> None:
+def save_button_diagnostic(
+    image: np.ndarray, button: PlayButton | Launcher2Button, path: Path
+) -> None:
     diagnostic = image.copy()
     cv2.circle(diagnostic, (button.click_x, button.click_y), 14, (0, 0, 255), 4)
     cv2.putText(
@@ -255,12 +237,12 @@ def save_button_diagnostic(image: np.ndarray, button: PlayButton, path: Path) ->
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(path), diagnostic):
-        raise RuntimeError(f"Impossible d'enregistrer {path}")
+        raise RuntimeError(f"Could not save the diagnostic image to {path}")
 
 
 def launch_dofus(
     *,
-    launcher_path: Path = DEFAULT_LAUNCHER,
+    launcher_path: Path | None = None,
     assets_dir: Path = DEFAULT_ASSETS,
     wait_timeout: float = 2700.0,
     poll_interval: float = 0.20,
@@ -269,55 +251,71 @@ def launch_dofus(
 ) -> LaunchResult:
     """Open the launcher, wait for PLAY, and click it exactly once."""
     start = time.monotonic()
-    hwnd, title = ensure_launcher_window(launcher_path)
-    people = load_template(assets_dir / "ankama-play-people.png")
-    text = load_template(assets_dir / "ankama-play-text.png")
-    prepared_people = prepare_multiscale_template(people, PLAY_BUTTON_SCALES)
-    prepared_text = prepare_multiscale_template(text, PLAY_BUTTON_SCALES)
-    fast_people = select_prepared_scales(prepared_people, FAST_PLAY_BUTTON_SCALES)
-    fast_text = select_prepared_scales(prepared_text, FAST_PLAY_BUTTON_SCALES)
+    window = ensure_launcher_window(launcher_path)
+    detector = (
+        Launcher2Detector(assets_dir) if window.kind is LauncherKind.MODERN
+        else LegacyDetector(assets_dir)
+    )
     deadline = time.monotonic() + wait_timeout
+    page_request_time = time.monotonic() + 4.0
+    previous_point = None
     last_message = 0.0
-    last_full_scan = 0.0
+    last_conflict_check = float("-inf")
+    restarted = False
 
     while time.monotonic() < deadline:
         image, origin_x, origin_y = capture_window(
-            hwnd,
+            window.hwnd,
             settle_delay=LAUNCHER_CAPTURE_SETTLE,
         )
-        button = detect_play_button(
-            image,
-            people,
-            text,
-            prepared_people=fast_people,
-            prepared_text=fast_text,
-        )
-        now = time.monotonic()
-        if button is None and now - last_full_scan >= FULL_SCALE_SCAN_INTERVAL:
-            button = detect_play_button(
-                image,
-                people,
-                text,
-                prepared_people=prepared_people,
-                prepared_text=prepared_text,
-            )
-            last_full_scan = now
+        button = detector.detect(image)
         if button is not None:
+            if window.kind is LauncherKind.MODERN:
+                # The layout can rescale while the launcher finishes opening.
+                point = (origin_x + button.click_x, origin_y + button.click_y)
+                stable = previous_point and all(
+                    abs(a - b) <= 2 for a, b in zip(previous_point, point)
+                )
+                previous_point = point
+                if not stable:
+                    time.sleep(MINIMUM_POLL_INTERVAL)
+                    continue
             if diagnostic_path is not None:
                 save_button_diagnostic(image, button, diagnostic_path)
+            if not is_launcher_window(window):
+                raise RuntimeError("The selected launcher window changed during detection.")
+            captured_geometry = (origin_x, origin_y, image.shape[1], image.shape[0])
+            if get_client_geometry(window.hwnd) != captured_geometry:
+                continue  # The window moved or resized. Scan its new client area.
+            screen_x = origin_x + button.click_x
+            screen_y = origin_y + button.click_y
+            if not window_owns_screen_point(window.hwnd, screen_x, screen_y):
+                raise RuntimeError("Another window is covering the launcher's PLAY button.")
             if not dry_run:
-                # Recompute the origin immediately before the single click.
-                activate_window(hwnd)
-                origin_x, origin_y, _, _ = get_client_geometry(hwnd)
-                click_screen(origin_x + button.click_x, origin_y + button.click_y)
+                click_screen(screen_x, screen_y)
             return LaunchResult(
-                window_title=title,
+                window_title=window.title,
                 button=button,
                 clicked=not dry_run,
                 waited_seconds=time.monotonic() - start,
+                executable=window.executable,
             )
 
+        previous_point = None
         now = time.monotonic()
+        if isinstance(detector, Launcher2Detector) and now - last_conflict_check >= 2.0:
+            last_conflict_check = now
+            if detector.has_instance_conflict(image):
+                if restarted:
+                    raise RuntimeError("Ankama Launcher 2 still reports another launcher is running.")
+                window = restart_after_instance_conflict(window)
+                restarted = True
+                page_request_time = float("inf")  # The restart includes the game page URI.
+                continue
+            if now >= page_request_time:
+                # The existing window may be on the home page or another game.
+                show_dofus_page(window)
+                page_request_time = float("inf")
         if now - last_message >= 30:
             elapsed = now - start
             print(f"PLAY unavailable after {elapsed:.0f}s; an update may be running, waiting...")
@@ -329,7 +327,7 @@ def launch_dofus(
 
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--launcher-path", type=Path, default=DEFAULT_LAUNCHER)
+    parser.add_argument("--launcher-path", type=Path, help="override automatic launcher selection")
     parser.add_argument("--assets-dir", type=Path, default=DEFAULT_ASSETS)
     parser.add_argument("--image", type=Path, help="test a screenshot without opening the launcher")
     parser.add_argument("--timeout", type=float, default=2700.0, help="maximum wait time in seconds")
@@ -344,12 +342,15 @@ def main() -> int:
     if args.image is not None:
         image = cv2.imread(str(args.image), cv2.IMREAD_COLOR)
         if image is None:
-            print(f"Image illisible : {args.image}")
+            print(f"Could not read the image at {args.image}")
             return 2
         try:
-            people = load_template(args.assets_dir / "ankama-play-people.png")
-            text = load_template(args.assets_dir / "ankama-play-text.png")
-            button = detect_play_button(image, people, text)
+            # Custom asset folders from the original launcher contain only its templates.
+            button = None
+            if (args.assets_dir / "ankama2-play.png").is_file():
+                button = Launcher2Detector(args.assets_dir).detect(image)
+            if button is None:
+                button = LegacyDetector(args.assets_dir).detect(image)
         except RuntimeError as error:
             print(str(error))
             return 2
@@ -379,8 +380,9 @@ def main() -> int:
 
     action = "detected without clicking" if not result.clicked else "clicked"
     print(
-        f"PLAY button {action} in {result.window_title!r} after "
-        f"{result.waited_seconds:.1f}s (confiance {result.button.confidence:.0%})."
+        f"PLAY button {action} in {result.window_title!r} ({result.executable.name}) "
+        f"at client ({result.button.click_x}, {result.button.click_y}) after "
+        f"{result.waited_seconds:.1f}s (confidence {result.button.confidence:.0%})."
     )
     return 0
 

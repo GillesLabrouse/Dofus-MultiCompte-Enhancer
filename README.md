@@ -102,7 +102,13 @@ Control your Dofus accounts from one compact toolbar designed to sit discreetly 
 
 #### 🚀 1. Auto-connect and automatic invitations
 
-Press Play and let the tool prepare your session. It opens Ankama Launcher when needed, automatically detects how many accounts are selected, and identifies your characters from their in-game window titles. Your leader then invites every other character automatically, each invitation is accepted wherever its panel appears, and you return directly to the leader's window.
+Press Play to use the accounts selected in Ankama Launcher. If both launchers are installed, the toolbar prefers Ankama Launcher 2, even when the original launcher is already open. On the French Dofus 3.0 page, it looks for the green `JOUER` button above the game selector and to the left of the account selector. The original launcher uses its white Play button and account icon.
+
+The two launchers can block each other at startup. When switching to Launcher 2, Play asks the original launcher to quit and waits for it to exit. If it stays in the notification area or asks you to confirm because a game is running, finish that step in the launcher and press Play again.
+
+When your characters are already in the game, Play starts with group invitations. The toolbar identifies characters by their window titles, sends and accepts the invitations, then brings the leader's window back to the foreground.
+
+To check the selected launcher and button without starting Dofus, run `python app/ankama_launcher.py --dry-run --timeout 20`. Add `--diagnostic play-check.png` to save a screenshot with the detected point marked.
 
 #### 🪞 2. Mirror your actions across every window
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-import ankama_launcher
+import launcher_discovery
 import chat_vision
 import dofus_panel
 import panel_settings
@@ -530,8 +530,8 @@ def test_leader_crown_keeps_transparent_background() -> None:
 
 
 def test_launcher_path_is_not_hardcoded_to_developer_profile() -> None:
-    path = str(ankama_launcher.DEFAULT_LAUNCHER).casefold()
-    source = Path(ankama_launcher.__file__).read_text(encoding="utf-8").casefold()
+    path = str(launcher_discovery.DEFAULT_LAUNCHER).casefold()
+    source = Path(launcher_discovery.__file__).read_text(encoding="utf-8").casefold()
 
     assert "ankama launcher" in path
     assert r"c:\users\silve" not in source

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -265,8 +266,13 @@ def test_already_connected_characters_skip_every_play_step(monkeypatch, tmp_path
     invitation_calls: list[tuple[list[str], str, float]] = []
     monkeypatch.setattr(
         dofus_character_login,
-        "wait_for_dofus_windows",
-        lambda **_kwargs: [(501, "Leader - Cra"), (502, "Second - Feca")],
+        "list_dofus_windows",
+        lambda: [(501, "Leader - Cra"), (502, "Second - Feca")],
+    )
+    monkeypatch.setattr(
+        dofus_character_login,
+        "launch_dofus",
+        lambda **_kwargs: pytest.fail("connected characters must bypass both launchers"),
     )
     monkeypatch.setattr(
         dofus_character_login.cv2,
@@ -313,6 +319,33 @@ def test_changed_roster_uses_current_window_titles(monkeypatch, tmp_path, saved_
     assert [(p.pseudo, p.window_handle, p.clicked_play) for p in players] == [
         ("Leader", 101, False), ("Current", 202, False)
     ]
+    assert json.loads(output.read_text(encoding="utf-8")) == previous
+
+
+@pytest.mark.parametrize("open_windows", [[], [(101, "Leader - Cra")]])
+def test_workflow_dry_run_checks_launcher_without_starting_clients(monkeypatch, tmp_path, open_windows) -> None:
+    output = tmp_path / "players.json"
+    saved_roster = '{"account_count": 2, "leader": "Leader"}'
+    output.write_text(saved_roster, encoding="utf-8")
+    checks = []
+    monkeypatch.setattr(dofus_character_login, "list_dofus_windows", lambda: open_windows)
+    monkeypatch.setattr(
+        dofus_character_login, "launch_dofus",
+        lambda *, dry_run, **kwargs: checks.append(dry_run),
+    )
+    monkeypatch.setattr(
+        dofus_character_login.time, "sleep", lambda _: pytest.fail("dry run waited for new clients")
+    )
+    assert dofus_character_login.login_characters(output_path=output, dry_run=True) == []
+    assert checks == [True]
+    assert output.read_text(encoding="utf-8") == saved_roster
+
+
+def test_workflow_dry_run_excludes_accepting_live_invitations(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["dofus_character_login.py", "--dry-run", "--accept-pending"])
+    with pytest.raises(SystemExit) as error:
+        dofus_character_login.parse_arguments()
+    assert error.value.code == 2
 
 
 @pytest.mark.parametrize(

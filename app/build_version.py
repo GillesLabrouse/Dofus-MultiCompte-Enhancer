@@ -3,4 +3,4 @@
 GitHub Actions replaces this value with the release tag before PyInstaller runs.
 """
 
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"

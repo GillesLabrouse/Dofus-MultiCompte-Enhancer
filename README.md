@@ -11,42 +11,44 @@
 
 ## Français
 
-Dofus MultiCompte Enhancer est une barre Windows pour jouer avec plusieurs comptes Dofus. Elle permet de former un groupe, de changer de personnage et de reproduire un clic dans les autres fenêtres du jeu.
+Dofus MultiCompte Enhancer est une application Windows pour jouer avec plusieurs comptes Dofus. Elle permet de former un groupe, de changer de personnage et de reproduire un clic dans les autres fenêtres du jeu.
 
 ### Lancer Dofus et former le groupe
 
-Sélectionnez vos comptes dans le launcher Ankama, puis appuyez sur Play, le triangle vert de la barre. Si les deux launchers sont installés, Play utilise Ankama Launcher 2, même si l’ancien est déjà ouvert. Si vous avez uniquement l’ancien, Play lance Dofus avec celui-ci.
+Sélectionnez vos comptes dans le launcher Ankama, puis appuyez sur Play, le triangle vert dans l’application. Si les deux launchers sont installés, Play utilise Ankama Launcher 2, même si l’ancien est déjà ouvert. Si vous avez uniquement l’ancien, Play lance Dofus avec celui-ci.
 
 Les deux launchers peuvent se bloquer au démarrage. Si l’ancien reste ouvert dans la zone de notification Windows, quittez-le depuis son icône. Confirmez la fermeture si le launcher vous le demande, puis appuyez à nouveau sur Play.
 
-Si vos personnages sont déjà en jeu, Play commence par les invitations. La barre identifie chaque personnage par le titre de sa fenêtre. Le meneur invite les autres personnages et la barre accepte l’invitation dans chaque fenêtre. Elle vérifie que tous ont rejoint le groupe avant de revenir au meneur. Un sablier sur un portrait indique une invitation encore en attente.
+Si vos personnages sont déjà en jeu, Play commence par les invitations. L’application identifie chaque personnage par le titre de sa fenêtre. Le meneur invite les autres personnages et l’application accepte chaque invitation dans la fenêtre du destinataire. Elle vérifie que tous ont rejoint le groupe avant de revenir au meneur. Un sablier sur un portrait indique une invitation encore en attente.
 
-Pour repérer le bouton sans cliquer dessus, lancez `python app/ankama_launcher.py --dry-run --timeout 20` depuis la racine du dépôt. Ajoutez `--diagnostic play-check.png` pour enregistrer une capture avec le point détecté. Sur Ankama Launcher 2, le bouton vert `JOUER` se trouve au-dessus de `Dofus 3.0`, à gauche de `Compte principal`. Sur l’ancien launcher, la barre repère le bouton Play blanc et l’icône des comptes.
+Pour repérer le bouton sans cliquer dessus, lancez `python app/ankama_launcher.py --dry-run --timeout 20` depuis la racine du dépôt. Ajoutez `--diagnostic play-check.png` pour enregistrer une capture avec le point détecté. Sur Ankama Launcher 2, le bouton vert `JOUER` se trouve au-dessus de `Dofus 3.0`, à gauche de `Compte principal`. Sur l’ancien launcher, l’application repère le bouton Play blanc et l’icône des comptes.
 
 ### Répliquer les clics et changer de fenêtre
 
-Appuyez sur votre raccourci de réplication pour reproduire les clics, le défilement à la molette et les frappes clavier dans les autres fenêtres. La barre place le pointeur au même endroit dans chaque fenêtre, en tenant compte de sa taille. Elle laisse au jeu le temps de détecter le survol, l’appui et le relâchement. Gardez la souris immobile jusqu’au retour à la fenêtre de départ. Le même raccourci désactive la réplication.
+Appuyez sur votre raccourci de réplication pour reproduire les clics, le défilement à la molette et les frappes clavier dans les autres fenêtres. L’application place le pointeur au même endroit dans chaque fenêtre, en tenant compte de sa taille. Elle laisse au jeu le temps de détecter le survol, l’appui et le relâchement. Gardez la souris immobile jusqu’au retour à la fenêtre de départ. Le même raccourci désactive la réplication.
 
-Depuis la v0.8.0, ouvrez les paramètres, choisissez `Click speed` selon la fenêtre Dofus la plus lente, puis enregistrez. Ce réglage concerne les boutons de la souris. Les délais ci-dessous correspondent aux pauses prévues entre les clics sur deux fenêtres successives.
+Dans les paramètres, choisissez la `Vitesse des clics` en fonction de la fenêtre Dofus la plus lente, puis enregistrez. Survolez le bouton `i` à côté du réglage pour savoir quel profil choisir. Les délais ci-dessous correspondent aux pauses entre les clics de souris sur deux fenêtres successives.
 
-- `Fast (60 FPS)` prévoit environ 75 ms entre les clics.
-- `Balanced (30 FPS)` prévoit environ 120 ms.
+- `Rapide (60 FPS)` prévoit environ 75 ms entre les clics.
+- `Équilibré (30 FPS)` prévoit environ 120 ms.
 - `Stable (15 FPS)`, le réglage par défaut, conserve les 210 ms de la v0.7.0. Choisissez-le si un personnage manque des clics sur les objets.
 
-Pour passer au personnage précédent ou suivant, attribuez une touche, un bouton de souris ou un sens de défilement à chaque raccourci. La barre met le personnage sélectionné en surbrillance avant d’afficher sa fenêtre.
+Pour passer au personnage précédent ou suivant, attribuez une touche, un bouton de souris ou un sens de défilement à chaque raccourci. L’application met le personnage sélectionné en surbrillance avant d’afficher sa fenêtre.
 
 ### Utiliser `/travel` avec le meneur
 
-Quand la barre est ouverte, copiez une commande complète, par exemple `/travel 21,66` ou `/travel -2,-18`. La barre vérifie que le champ de discussion du meneur est vide avant d’y envoyer la commande. Si vous avez commencé un message, le brouillon reste intact. Si la barre ne peut pas vérifier le champ, elle ignore la commande. Pour réessayer, copiez-la à nouveau une fois le champ vide.
+Dans les paramètres, `Auto execute fast travel` est activé par défaut. Pour le désactiver, décochez la case et enregistrez. Après réactivation, copiez une nouvelle commande pour lancer le trajet.
 
-### Régler la barre
+Avec l’application ouverte, copiez une commande complète, par exemple `/travel 21,66` ou `/travel -2,-18`. L’application vérifie que le champ de discussion du meneur est vide avant d’y envoyer la commande. Si vous avez commencé un message, le brouillon reste intact. Si le champ est illisible, l’application ignore la commande. Pour réessayer, copiez-la à nouveau une fois le champ vide.
 
-La couronne désigne le meneur. Les icônes indiquent les classes et la surbrillance signale la fenêtre active. Dans les paramètres, vous pouvez modifier l’orientation, la taille et la transparence de la barre, régler les raccourcis et choisir le français ou l’anglais. Vous pouvez aussi verrouiller la position de la barre ou l’ordre des personnages.
+### Paramètres de l’application
 
-Pour réduire la barre, ouvrez les paramètres. Un clic droit sur son icône dans la zone de notification Windows permet de la réafficher ou de la quitter.
+La couronne désigne le meneur. Les icônes indiquent les classes et la surbrillance signale la fenêtre active. Dans les paramètres, vous pouvez modifier l’orientation, la taille et la transparence de l’application, régler les raccourcis et choisir le français ou l’anglais. Vous pouvez aussi verrouiller la position de l’application ou l’ordre des personnages.
+
+Pour réduire l’application, ouvrez les paramètres. Un clic droit sur son icône dans la zone de notification Windows permet de la réafficher ou de la quitter.
 
 <p align="center">
-  <img src="docs/images/toolbar-vertical.png" height="390" alt="Barre verticale avec chef de groupe et personnage actif" />
+  <img src="docs/images/toolbar-vertical.png" height="390" alt="Application en disposition verticale avec le meneur et le personnage actif" />
   &nbsp;&nbsp;&nbsp;
   <img src="docs/images/settings-window.png" height="390" alt="Fenêtre des paramètres de Dofus MultiCompte Enhancer" />
 </p>
@@ -57,12 +59,12 @@ Les deux éditions incluent Python. Téléchargez celle qui vous convient depuis
 
 | Fichier | Utilisation |
 |---|---|
-| `Dofus-MultiCompte-Enhancer-Setup.exe` | L’installateur est recommandé pour un usage courant. Il crée les raccourcis du Bureau et du menu Démarrer, et permet de désinstaller la barre depuis Windows. |
+| `Dofus-MultiCompte-Enhancer-Setup.exe` | L’installateur est recommandé pour un usage courant. Il crée les raccourcis du Bureau et du menu Démarrer, et permet de désinstaller l’application depuis Windows. |
 | `Dofus-MultiCompte-Enhancer-Portable.exe` | Placez le fichier dans le dossier de votre choix et ouvrez-le directement. |
 
 L’édition installée sépare Python des fichiers de l’application. L’édition portable regroupe tout dans un seul exécutable avec PyInstaller, un format plus susceptible de déclencher une fausse alerte de Microsoft Defender. Windows peut aussi afficher un avertissement SmartScreen pour un téléchargement non signé.
 
-La barre vérifie au démarrage si une mise à jour est disponible. Choisissez « Mettre à jour » pour l’installer ou « Plus tard » pour continuer à jouer. Les deux éditions enregistrent vos réglages et vos personnages dans le même dossier.
+L’application vérifie au démarrage si une mise à jour est disponible. Choisissez « Mettre à jour » pour l’installer ou « Plus tard » pour continuer à jouer. Les deux éditions enregistrent vos réglages et vos personnages dans le même dossier.
 
 ```text
 %LOCALAPPDATA%\Dofus MultiCompte Enhancer
@@ -101,42 +103,44 @@ Le script écrit le PFX dans le dossier `certificates`, que Git ignore. Gardez c
 
 ## English
 
-Dofus MultiCompte Enhancer is a Windows toolbar for playing several Dofus accounts at once. Use it to form a group, switch characters and repeat a click across your game windows.
+Dofus MultiCompte Enhancer is a Windows application for playing several Dofus accounts at once. Use it to form a group, switch characters and repeat a click across your game windows.
 
 ### Launch your team and form a group
 
-Select your accounts in Ankama Launcher, then press Play, the green triangle on the toolbar. If you have both launchers, Play uses Ankama Launcher 2, even when the original launcher is already open. If you have only the original launcher, Play starts Dofus with it.
+Select your accounts in Ankama Launcher, then press Play, the green triangle in the application. If you have both launchers, Play uses Ankama Launcher 2, even when the original launcher is already open. If you have only the original launcher, Play starts Dofus with it.
 
-When switching to Launcher 2, the toolbar asks the original launcher to quit. If the launcher stays in the notification area, use its tray menu to quit. Confirm the exit if prompted, then press Play again.
+When switching to Launcher 2, the application asks the original launcher to quit. If the launcher stays in the notification area, use its tray menu to quit. Confirm the exit if prompted, then press Play again.
 
-If your characters are already in the game, Play starts with group invitations. The toolbar reads each character's name from its window title. The leader invites the other characters, and the toolbar accepts each invitation in the recipient's window. It checks group membership before returning to the leader's window. An hourglass on a portrait means that character's invitation is still pending.
+If your characters are already in the game, Play starts with group invitations. The application reads each character's name from its window title. The leader invites the other characters. The application accepts each invitation in the recipient's window and checks group membership before returning to the leader's window. An hourglass on a portrait means that character's invitation is still pending.
 
 To find the button without clicking it, run `python app/ankama_launcher.py --dry-run --timeout 20` from the repository root. Add `--diagnostic play-check.png` to mark the detected point on a screenshot. On Launcher 2's French Dofus page, the green `JOUER` button sits above `Dofus 3.0` and left of `Compte principal`. The original launcher has a white Play button and an account icon.
 
 ### Mirror clicks and switch windows
 
-Press your replication shortcut to mirror mouse clicks, scrolling and keystrokes. For each click, the toolbar moves the pointer to the same relative position in each window. It pauses for the game to register the hover, press and release. Keep the pointer steady until focus returns to the original window. Press the shortcut again to control one character at a time.
+Press your replication shortcut to mirror mouse clicks, scrolling and keystrokes. For each click, the application moves the pointer to the same relative position in each window. It pauses for the game to register the hover, press and release. Keep the pointer steady until focus returns to the original window. Press the shortcut again to control one character at a time.
 
-Starting with v0.8.0, open Settings, choose a `Click speed` that suits your slowest Dofus client, then save. This setting applies to mouse buttons. The intervals below are the planned pauses between clicks on successive windows.
+In Settings, choose a `Click speed` that suits your slowest Dofus window, then save. Hover over the `i` beside the setting for help choosing a profile. The intervals below are the pauses between mouse clicks on successive windows.
 
 - `Fast (60 FPS)` allows about 75 ms between clicks.
 - `Balanced (30 FPS)` allows about 120 ms.
 - `Stable (15 FPS)`, the default, keeps the 210 ms interval from v0.7.0. Choose it if a character misses clicks on objects.
 
-Assign a key, mouse button or wheel direction to switch to the previous or next character. The toolbar highlights the selected character before bringing its window forward.
+Assign a key, mouse button or wheel direction to switch to the previous or next character. The application highlights the selected character before bringing its window forward.
 
 ### Travel with the group leader
 
-With the toolbar running, copy a complete command such as `/travel 21,66` or `/travel -2,-18`. The toolbar sends the command in the configured leader's window after checking that the chat field is empty. If the field contains a draft or the toolbar cannot read it, the toolbar skips the command. Copy the command again when the field is empty to retry.
+In Settings, `Auto execute fast travel` is on by default. To turn it off, clear the checkbox and save. When you turn it back on, copy a fresh command to travel.
 
-### Toolbar settings
+Copy a complete command such as `/travel 21,66` or `/travel -2,-18` while the application is running. The application sends the command in the configured leader's window after checking that the chat field is empty. It skips the command if the field contains a draft or cannot be read. Copy the command again when the field is empty to retry.
 
-The crown marks the group leader. Each icon shows the character's class, and the highlight shows which window is active. In Settings, you can change the toolbar's orientation, size and opacity, assign shortcuts, and choose French or English. You can also lock the toolbar's position or the order of the characters.
+### Application settings
 
-To minimize the toolbar, open Settings. To show it again or quit, right-click its icon in the Windows notification area.
+The crown marks the group leader. Each icon shows the character's class, and the highlight shows which window is active. In Settings, you can change the application's orientation, size and opacity, assign shortcuts, and choose French or English. You can also lock the application's position or the order of the characters.
+
+To minimize the application, open Settings. To show it again or quit, right-click its icon in the Windows notification area.
 
 <p align="center">
-  <img src="docs/images/toolbar-vertical.png" height="390" alt="Vertical toolbar showing the group leader and active character" />
+  <img src="docs/images/toolbar-vertical.png" height="390" alt="Application in vertical layout showing the group leader and active character" />
   &nbsp;&nbsp;&nbsp;
   <img src="docs/images/settings-window.png" height="390" alt="Dofus MultiCompte Enhancer settings" />
 </p>
@@ -147,12 +151,12 @@ Both editions include Python. Download the package you prefer from the [latest r
 
 | File | When to use it |
 |---|---|
-| `Dofus-MultiCompte-Enhancer-Setup.exe` | Choose the installer for everyday use. It creates Desktop and Start menu shortcuts. You can uninstall the toolbar through Windows. |
+| `Dofus-MultiCompte-Enhancer-Setup.exe` | Choose the installer for everyday use. It creates Desktop and Start menu shortcuts. You can uninstall the application through Windows. |
 | `Dofus-MultiCompte-Enhancer-Portable.exe` | Place the file in the folder of your choice and run it directly. |
 
 The installed edition keeps Python separate from the application files. The portable edition uses PyInstaller to bundle everything into one executable, which is more likely to trigger a false alert from Microsoft Defender. Windows may also show a SmartScreen warning for an unsigned download.
 
-The toolbar checks for updates at startup. Choose `Update now` to install a release or `Later` to keep playing. Both editions save your settings and character list in the same folder.
+The application checks for updates at startup. Choose `Update now` to install a release or `Later` to keep playing. Both editions save your settings and character list in the same folder.
 
 ```text
 %LOCALAPPDATA%\Dofus MultiCompte Enhancer

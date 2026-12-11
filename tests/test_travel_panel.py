@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import queue
 import threading
+import tkinter as tk
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -32,6 +33,33 @@ def panel(monkeypatch):
     monkeypatch.setattr(dofus_panel, "list_windows_by_executable", Mock(return_value=windows))
     monkeypatch.setattr(dofus_panel, "execute_travel_if_chat_empty", Mock(return_value=True))
     return panel
+
+
+def test_travel_setting_upgrades_saves_and_reopens_with_balanced_clicks(monkeypatch, tmp_path):
+    path = tmp_path / "panel_config.json"
+    monkeypatch.setattr(dofus_panel, "CONFIG_PATH", path)
+    dofus_panel.save_json(path, {"click_speed": "balanced"})
+    panel = object.__new__(dofus_panel.DofusPanel)
+    panel.travel_clipboard = Mock()
+    master = tk.Tcl()
+    panel.config_data = dofus_panel.load_panel_config(path)
+    fields = dofus_panel.SettingsVariables.from_panel(master, panel)
+    assert fields.travel_enabled.get() is True
+    for enabled in (False, True):
+        fields.travel_enabled.set(enabled)
+        assert panel.config_data["travel_enabled"] is not enabled
+        panel.save_settings(fields)
+        panel.config_data = dofus_panel.load_panel_config(path)
+        fields = dofus_panel.SettingsVariables.from_panel(master, panel)
+        assert panel.config_data["travel_enabled"] is enabled
+        assert fields.travel_enabled.get() is enabled
+        assert panel.config_data["click_speed"] == "balanced"
+
+
+def test_invalid_travel_setting_keeps_automatic_travel_off(tmp_path):
+    path = tmp_path / "panel_config.json"
+    dofus_panel.save_json(path, {"travel_enabled": "false"})
+    assert dofus_panel.load_panel_config(path)["travel_enabled"] is False
 
 
 def test_travel_targets_the_unique_online_leader_once_even_with_replication(panel):
@@ -117,36 +145,40 @@ def test_copy_during_last_workflow_poll_does_not_run_on_the_next_tick(panel, mon
     panel.travel_clipboard.poll.assert_called_once()
 
 
-@pytest.mark.parametrize("interruption", ["clipboard", "character", "physical_input", "replay"])
+@pytest.mark.parametrize("interruption", ["clipboard", "character", "physical_input", "replay", "disabled"])
 def test_guard_cancels_travel_if_it_stops_being_current(panel, interruption):
+    guard_results = []
+
     def simulate_dispatch(handle, command, *, is_current):
-        assert is_current()
+        guard_results.append(is_current())
         if interruption == "clipboard":
             panel.travel_clipboard.is_current.side_effect = lambda sequence: False
         elif interruption == "character":
             dofus_panel.list_windows_by_executable.return_value = [(handle, "Silv - Dofus")]
         elif interruption == "physical_input":
             panel.hotkey_events.put(("input", ("A", 0)))
+        elif interruption == "disabled":
+            panel.config_data["travel_enabled"] = False
         else:
             panel.broadcast_actions.put(object())
-        assert not is_current()
+        guard_results.append(is_current())
         return False
 
     dispatch = dofus_panel.execute_travel_if_chat_empty
     dispatch.side_effect = simulate_dispatch
     panel.poll_clipboard_travel()
     dispatch.assert_called_once()
+    assert guard_results == [True, False]
     panel.set_status.assert_called_once_with("travel_not_sent", dofus_panel.GOLD)
 
 
-def test_clipboard_to_leader_chat_with_two_copies_and_an_existing_draft(panel, monkeypatch):
-    """Run the full panel path with in-memory Win32 clipboard and game surfaces."""
-    game = Game(monkeypatch)
-    sequence = 30
+@pytest.fixture
+def native_clipboard(monkeypatch):
+    clipboard = SimpleNamespace(sequence=30, open=Mock(return_value=True))
     buffer = ctypes.create_unicode_buffer(" /TRAVEL 21 , +066 ")
     monkeypatch.setattr(travel_clipboard, "user32", SimpleNamespace(
-        GetClipboardSequenceNumber=lambda: sequence,
-        OpenClipboard=lambda _owner: True,
+        GetClipboardSequenceNumber=lambda: clipboard.sequence,
+        OpenClipboard=clipboard.open,
         CloseClipboard=lambda: True,
         IsClipboardFormatAvailable=lambda fmt: fmt == travel_clipboard.CF_UNICODETEXT,
         GetClipboardData=lambda _fmt: 100,
@@ -160,6 +192,48 @@ def test_clipboard_to_leader_chat_with_two_copies_and_an_existing_draft(panel, m
         GlobalLock=lambda _handle: ctypes.addressof(buffer),
         GlobalUnlock=lambda _handle: True,
     ))
+    return clipboard
+
+
+def test_reenabling_skips_pending_and_disabled_copies(panel, monkeypatch, tmp_path, native_clipboard):
+    monkeypatch.setattr(dofus_panel, "CONFIG_PATH", tmp_path / "panel_config.json")
+    panel.travel_clipboard = travel_clipboard.TravelClipboard()
+    fields = Mock()
+    native_clipboard.sequence += 1
+    native_clipboard.open.return_value = False
+    panel.poll_clipboard_travel()
+    native_clipboard.open.assert_called_once()
+
+    fields.config_updates.return_value = {"travel_enabled": False}
+    panel.save_settings(fields)
+    native_clipboard.open.reset_mock()
+    native_clipboard.open.return_value = True
+    panel.poll_clipboard_travel()
+    native_clipboard.sequence += 1
+    panel.poll_clipboard_travel()
+    # This copy lands between the last disabled poll and saving the new setting.
+    native_clipboard.sequence += 1
+    fields.config_updates.return_value = {"travel_enabled": True}
+    panel.save_settings(fields)
+    panel.poll_clipboard_travel()
+    native_clipboard.open.assert_not_called()
+    dofus_panel.execute_travel_if_chat_empty.assert_not_called()
+    dofus_panel.list_windows_by_executable.assert_not_called()
+
+    native_clipboard.sequence += 1
+    fields.config_updates.return_value = {"travel_enabled": True, "click_speed": "balanced"}
+    panel.save_settings(fields)
+    panel.poll_clipboard_travel()
+    panel.poll_clipboard_travel()
+    native_clipboard.open.assert_called_once()
+    dofus_panel.execute_travel_if_chat_empty.assert_called_once()
+    assert dofus_panel.execute_travel_if_chat_empty.call_args.args == (11, COMMAND)
+    panel.travel_clipboard.close()
+
+
+def test_clipboard_to_leader_chat_with_two_copies_and_an_existing_draft(panel, monkeypatch, native_clipboard):
+    """Run the full panel path with in-memory Win32 clipboard and game surfaces."""
+    game = Game(monkeypatch)
     panel.travel_clipboard = travel_clipboard.TravelClipboard()
     monkeypatch.setattr(
         dofus_panel, "execute_travel_if_chat_empty", chat_vision.execute_travel_if_chat_empty,
@@ -175,7 +249,7 @@ def test_clipboard_to_leader_chat_with_two_copies_and_an_existing_draft(panel, m
     panel.poll_clipboard_travel()
     assert game.events == []
     for _ in range(2):
-        sequence += 1
+        native_clipboard.sequence += 1
         panel.poll_clipboard_travel()
         panel.poll_clipboard_travel()
     assert submitted == [(11, COMMAND), (11, COMMAND)]
@@ -184,7 +258,7 @@ def test_clipboard_to_leader_chat_with_two_copies_and_an_existing_draft(panel, m
 
     game.state = "draft"
     previous_events = len(game.events)
-    sequence += 1
+    native_clipboard.sequence += 1
     panel.poll_clipboard_travel()
     assert game.events[previous_events:] == []
     assert game.state == "draft"

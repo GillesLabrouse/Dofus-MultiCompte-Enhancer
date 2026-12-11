@@ -391,11 +391,13 @@ class SettingsVariables:
     following: tk.StringVar
     broadcast: tk.StringVar
     click_speed: tk.StringVar
+    click_speed_labels: dict[str, str]
     leader: tk.StringVar
     opacity: tk.DoubleVar
     position_locked: tk.BooleanVar
     drag_cells_locked: tk.BooleanVar
     play_button_enabled: tk.BooleanVar
+    travel_enabled: tk.BooleanVar
     ui_scale: tk.DoubleVar
 
     @classmethod
@@ -406,13 +408,18 @@ class SettingsVariables:
     ) -> "SettingsVariables":
         config = panel.config_data
         click_speed = normalize_click_speed(config.get("click_speed"))
+        click_speed_labels = {
+            key: panel.t(f"click_speed_{key}", fps=fps)
+            for key, (fps, _) in CLICK_SPEED_PRESETS.items()
+        }
         return cls(
             orientation=tk.StringVar(master, value=str(config["orientation"])),
             language=tk.StringVar(master, value=LANGUAGE_LABELS[panel.language()]),
             previous=tk.StringVar(master, value=str(config["previous_key"])),
             following=tk.StringVar(master, value=str(config["next_key"])),
             broadcast=tk.StringVar(master, value=str(config["broadcast_key"])),
-            click_speed=tk.StringVar(master, value=CLICK_SPEED_PRESETS[click_speed][0]),
+            click_speed=tk.StringVar(master, value=click_speed_labels[click_speed]),
+            click_speed_labels=click_speed_labels,
             leader=tk.StringVar(master, value=str(config["leader"])),
             opacity=tk.DoubleVar(master, value=float(config["opacity"])),
             position_locked=tk.BooleanVar(
@@ -424,6 +431,7 @@ class SettingsVariables:
             play_button_enabled=tk.BooleanVar(
                 master, value=bool(config.get("play_button_enabled", True))
             ),
+            travel_enabled=tk.BooleanVar(master, value=config.get("travel_enabled", True)),
             ui_scale=tk.DoubleVar(master, value=panel.ui_scale()),
         )
 
@@ -442,7 +450,7 @@ class SettingsVariables:
             "next_key": self.following.get(),
             "broadcast_key": self.broadcast.get(),
             "click_speed": next(
-                (speed for speed, (label, _) in CLICK_SPEED_PRESETS.items() if label == self.click_speed.get()),
+                (speed for speed, label in self.click_speed_labels.items() if label == self.click_speed.get()),
                 DEFAULT_CONFIG["click_speed"],
             ),
             "leader": self.leader.get(),
@@ -451,6 +459,7 @@ class SettingsVariables:
             "position_locked": bool(self.position_locked.get()),
             "drag_cells_locked": bool(self.drag_cells_locked.get()),
             "play_button_enabled": bool(self.play_button_enabled.get()),
+            "travel_enabled": self.travel_enabled.get(),
             "ui_scale": float(self.ui_scale.get()),
         }
 
@@ -2308,6 +2317,8 @@ class DofusPanel:
         )
 
     def poll_clipboard_travel(self) -> None:
+        if not self.config_data.get("travel_enabled", True):
+            return
         if self.travel_input_busy():
             self.travel_clipboard.discard_current()
             return
@@ -2320,7 +2331,8 @@ class DofusPanel:
 
             def is_current() -> bool:
                 return (
-                    not self.travel_input_busy()
+                    self.config_data.get("travel_enabled", True)
+                    and not self.travel_input_busy()
                     and self.travel_clipboard.is_current(sequence)
                     and self.travel_leader_handle() == handle
                 )
@@ -2773,8 +2785,16 @@ class DofusPanel:
             return False
         return True
 
+    def save_settings(self, variables: SettingsVariables) -> None:
+        updated = {**self.config_data, **variables.config_updates()}
+        save_json(CONFIG_PATH, updated)
+        if updated["travel_enabled"] != self.config_data.get("travel_enabled", True):
+            # Only copies made after enabling travel should reach the leader.
+            self.travel_clipboard.discard_current()
+        self.config_data = updated
+
     def open_settings(self) -> None:
-        dialog_width = 318
+        dialog_width = 344
         existing_dialog = self.settings_dialog
         if existing_dialog is not None:
             try:
@@ -2794,7 +2814,7 @@ class DofusPanel:
             except tk.TclError:
                 pass
             self.settings_dialog = None
-        dialog_height = 566
+        dialog_height = 602
         original_opacity = float(self.root.attributes("-alpha"))
         original_ui_scale = self.ui_scale()
         desired_x = self.root.winfo_x() + 35
@@ -2859,7 +2879,7 @@ class DofusPanel:
         fields = [
             (1, self.t("layout"), variables.orientation, ["vertical", "horizontal"]),
             (2, self.t("language"), variables.language, list(LANGUAGE_LABELS.values())),
-            (6, "Click speed", variables.click_speed, [label for label, _ in CLICK_SPEED_PRESETS.values()]),
+            (6, self.t("click_speed"), variables.click_speed, list(variables.click_speed_labels.values())),
             (
                 7,
                 self.t("group_leader"),
@@ -2880,6 +2900,10 @@ class DofusPanel:
                 DofusInfoTip(
                     label_container,
                     self.t("group_leader_info"),
+                ).pack(side="left", padx=(3, 0))
+            elif variable is variables.click_speed:
+                DofusInfoTip(
+                    label_container, self.t("click_speed_info"),
                 ).pack(side="left", padx=(3, 0))
             DofusComboBox(
                 dialog, variable=variable, values=list(values),
@@ -2956,9 +2980,16 @@ class DofusPanel:
         ).grid(row=9, column=1, padx=(5, 12), pady=7, sticky="w")
 
         tk.Label(
+            dialog, text="/travel", bg=BG, fg=MUTED, font=("Segoe UI Semibold", 8),
+        ).grid(row=10, column=0, padx=(12, 7), pady=7, sticky="w")
+        DofusCheckBox(
+            dialog, text="Auto execute fast travel", variable=variables.travel_enabled,
+        ).grid(row=10, column=1, padx=(5, 12), pady=7, sticky="w")
+
+        tk.Label(
             dialog, text=self.t("scale"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
-        ).grid(row=10, column=0, padx=(12, 7), pady=7, sticky="w")
+        ).grid(row=11, column=0, padx=(12, 7), pady=7, sticky="w")
 
         def preview_scale(value: str) -> None:
             self.config_data["ui_scale"] = min(1.50, max(0.70, float(value)))
@@ -2967,13 +2998,13 @@ class DofusPanel:
         DofusSlider(
             dialog, from_=0.70, to=1.50, resolution=0.05,
             variable=variables.ui_scale, command=preview_scale,
-        ).grid(row=10, column=1, padx=(5, 12), pady=3, sticky="ew")
+        ).grid(row=11, column=1, padx=(5, 12), pady=3, sticky="ew")
 
         tk.Label(
             dialog, text=self.t("opacity"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
         ).grid(
-            row=11, column=0, padx=(12, 7), pady=7, sticky="w"
+            row=12, column=0, padx=(12, 7), pady=7, sticky="w"
         )
         def preview_opacity(value: str) -> None:
             alpha = min(1.0, max(0.40, float(value)))
@@ -2983,13 +3014,12 @@ class DofusPanel:
         DofusSlider(
             dialog, from_=0.40, to=1.0, resolution=0.01,
             variable=variables.opacity, command=preview_opacity,
-        ).grid(row=11, column=1, padx=(5, 12), pady=3, sticky="ew")
+        ).grid(row=12, column=1, padx=(5, 12), pady=3, sticky="ew")
 
         def apply_settings() -> None:
             if capture.active:
                 capture.finish()
-            self.config_data.update(variables.config_updates())
-            save_json(CONFIG_PATH, self.config_data)
+            self.save_settings(variables)
             self.root.attributes("-alpha", float(variables.opacity.get()))
             dialog.destroy()
             self.build()
@@ -3001,12 +3031,12 @@ class DofusPanel:
             foreground=TEXT,
         )
         save_button.grid(
-            row=12, column=0, columnspan=2, padx=12, pady=(9, 5),
+            row=13, column=0, columnspan=2, padx=12, pady=(9, 5),
             ipady=3, sticky="ew",
         )
 
         action_row = tk.Frame(dialog, bg=BG)
-        action_row.grid(row=13, column=0, columnspan=2, padx=12, pady=(2, 4), sticky="ew")
+        action_row.grid(row=14, column=0, columnspan=2, padx=12, pady=(2, 4), sticky="ew")
         action_row.grid_columnconfigure(0, weight=1)
         action_row.grid_columnconfigure(1, weight=1)
 

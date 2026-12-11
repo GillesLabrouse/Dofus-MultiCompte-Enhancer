@@ -13,6 +13,10 @@ TRANSLATIONS = {
         "previous_key": "TOUCHE PRÉCÉDENTE",
         "next_key": "TOUCHE SUIVANTE",
         "replication_mode": "MODE RÉPLICATION",
+        "click_speed": "Vitesse des clics",
+        "click_speed_fast": "Rapide ({fps} FPS)",
+        "click_speed_balanced": "Équilibré ({fps} FPS)",
+        "click_speed_stable": "Stable ({fps} FPS)",
         "group_leader": "CHEF DU GROUPE",
         "group_leader_info": (
             "Si vous changez le chef du groupe après le lancement ou après le "
@@ -31,6 +35,12 @@ TRANSLATIONS = {
         "offline": "{player} hors ligne",
         "no_window": "AUCUNE FENÊTRE",
         "travel_not_sent": TRAVEL_NOT_SENT,
+        "click_speed_info": (
+            "Choisissez selon la fenêtre Dofus la plus lente. "
+            "À 60 FPS ou plus, choisissez Rapide. À 30 FPS, choisissez Équilibré. "
+            "À 15 FPS, choisissez Stable. Si un personnage manque des clics, "
+            "passez au profil plus lent."
+        ),
         "replication_no_target": "RÉPLICATION ACTIVÉE · AUCUNE CIBLE",
         "replication_targets": "RÉPLICATION ACTIVÉE · {count} CIBLES",
         "replication_disabled": "RÉPLICATION DÉSACTIVÉE",
@@ -61,6 +71,10 @@ TRANSLATIONS = {
         "previous_key": "PREVIOUS WINDOW",
         "next_key": "NEXT WINDOW",
         "replication_mode": "REPLICATION MODE",
+        "click_speed": "Click speed",
+        "click_speed_fast": "Fast ({fps} FPS)",
+        "click_speed_balanced": "Balanced ({fps} FPS)",
+        "click_speed_stable": "Stable ({fps} FPS)",
         "group_leader": "GROUP LEADER",
         "group_leader_info": (
             "If you change the group leader after launching or after the first "
@@ -79,6 +93,11 @@ TRANSLATIONS = {
         "offline": "{player} offline",
         "no_window": "NO WINDOW",
         "travel_not_sent": TRAVEL_NOT_SENT,
+        "click_speed_info": (
+            "Use the frame rate of your slowest Dofus window. Choose Fast at 60 FPS "
+            "or higher, Balanced at 30 FPS, or Stable at 15 FPS. If a character "
+            "misses clicks, switch to a slower profile."
+        ),
         "replication_no_target": "REPLICATION ENABLED · NO TARGET",
         "replication_targets": "REPLICATION ENABLED · {count} TARGETS",
         "replication_disabled": "REPLICATION DISABLED",

@@ -8,11 +8,11 @@ from pathlib import Path
 from typing import Any
 
 
-# Labels describe the client frame rate supported by each per-phase delay.
+# Target client frame rate and per-phase delay in seconds.
 CLICK_SPEED_PRESETS = {
-    "fast": ("Fast (60 FPS)", 0.025),
-    "balanced": ("Balanced (30 FPS)", 0.040),
-    "stable": ("Stable (15 FPS)", 0.070),
+    "fast": (60, 0.025),
+    "balanced": (30, 0.040),
+    "stable": (15, 0.070),
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "drag_cells_locked": False,
     "player_order": [],
     "play_button_enabled": True,
+    "travel_enabled": True,
     "ui_scale": 1.0,
     "previous_key": "F7",
     "next_key": "F8",
@@ -57,6 +58,7 @@ def load_panel_config(path: Path) -> dict[str, Any]:
     if not isinstance(config.get("classes"), dict):
         config["classes"] = {}
     config["click_speed"] = normalize_click_speed(config["click_speed"])
+    config["travel_enabled"] = config["travel_enabled"] is True
     return config
 
 

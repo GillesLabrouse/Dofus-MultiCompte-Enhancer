@@ -11,34 +11,39 @@
 
 ## Français
 
-Pilotez vos comptes Dofus depuis une seule barre compacte, pensée pour rester discrète à côté de l'interface du jeu. **Dofus MultiCompte Enhancer** automatise les manipulations répétitives et vous laisse vous concentrer sur votre partie : lancez votre équipe, formez votre groupe, changez de personnage et répliquez vos actions sans jongler manuellement entre vos fenêtres.
+Dofus MultiCompte Enhancer est une barre Windows pour jouer avec plusieurs comptes Dofus. Elle permet de former un groupe, de changer de personnage et de reproduire un clic dans les autres fenêtres du jeu.
 
-### Trois fonctions pour gagner du temps à chaque session
+### Lancer Dofus et former le groupe
 
-#### 🚀 1. Auto-connect et invitations automatiques
+Sélectionnez vos comptes dans le launcher Ankama, puis appuyez sur Play, le triangle vert de la barre. Si les deux launchers sont installés, Play utilise Ankama Launcher 2, même si l’ancien est déjà ouvert. Si vous avez uniquement l’ancien, Play lance Dofus avec celui-ci.
 
-Appuyez sur Play et laissez l'outil préparer votre session. Il ouvre Ankama Launcher si nécessaire, détecte automatiquement le nombre de comptes sélectionnés et identifie vos personnages à partir des titres de leurs fenêtres en jeu. Votre chef invite ensuite automatiquement tous les autres personnages, chaque invitation est acceptée où que son panneau apparaisse et vous revenez directement sur la fenêtre du chef.
+Les deux launchers peuvent se bloquer au démarrage. Si l’ancien reste ouvert dans la zone de notification Windows, quittez-le depuis son icône. Confirmez la fermeture si le launcher vous le demande, puis appuyez à nouveau sur Play.
 
-#### 🪞 2. Répliquez vos actions sur toutes les fenêtres
+Si vos personnages sont déjà en jeu, Play commence par les invitations. La barre identifie chaque personnage par le titre de sa fenêtre. Le meneur invite les autres personnages et la barre accepte l’invitation dans chaque fenêtre. Elle vérifie que tous ont rejoint le groupe avant de revenir au meneur. Un sablier sur un portrait indique une invitation encore en attente.
 
-Activez le mode réplication avec le raccourci de votre choix. Vos clics, leur position proportionnelle, les boutons de souris, la molette et vos frappes clavier sont immédiatement reproduits sur les autres clients. Appuyez de nouveau sur le raccourci pour reprendre un contrôle individuel.
+Pour repérer le bouton sans cliquer dessus, lancez `python app/ankama_launcher.py --dry-run --timeout 20` depuis la racine du dépôt. Ajoutez `--diagnostic play-check.png` pour enregistrer une capture avec le point détecté. Sur Ankama Launcher 2, le bouton vert `JOUER` se trouve au-dessus de `Dofus 3.0`, à gauche de `Compte principal`. Sur l’ancien launcher, la barre repère le bouton Play blanc et l’icône des comptes.
 
-#### ⚡ 3. Changez de fenêtre avec un retour visuel instantané
+### Répliquer les clics et changer de fenêtre
 
-Passez au personnage précédent ou suivant avec une touche clavier, un bouton de souris ou la molette. La barre met d'abord en évidence le personnage sélectionné, puis affiche sa fenêtre : vous voyez immédiatement où vous allez, sans hésitation ni recherche dans la barre des tâches.
+Appuyez sur votre raccourci de réplication pour reproduire les clics, le défilement à la molette et les frappes clavier dans les autres fenêtres. La barre place le pointeur au même endroit dans chaque fenêtre, en tenant compte de sa taille. Elle laisse au jeu le temps de détecter le survol, l’appui et le relâchement. Gardez la souris immobile jusqu’au retour à la fenêtre de départ. Le même raccourci désactive la réplication.
 
-### Une interface faite pour rester à portée de main
+Depuis la v0.8.0, ouvrez les paramètres, choisissez `Click speed` selon la fenêtre Dofus la plus lente, puis enregistrez. Ce réglage concerne les boutons de la souris. Les délais ci-dessous correspondent aux pauses prévues entre les clics sur deux fenêtres successives.
 
-| | Vous pouvez… |
-|:--:|---|
-| 👑 | **Repérer immédiatement votre chef et votre fenêtre active** grâce à la couronne, aux icônes de classe et à la surbrillance instantanée. |
-| ↔️ | **Choisir une barre verticale ou horizontale** selon la place disponible autour de votre interface Dofus. |
-| 🎨 | **Ajuster l'échelle et la transparence** pour garder l'outil visible sans masquer votre jeu. |
-| 🔒 | **Verrouiller la barre ou les icônes** afin d'éviter les déplacements involontaires en pleine partie. |
-| 🎛️ | **Configurer chaque raccourci** avec votre clavier, vos boutons de souris ou votre molette. |
-| 🌍 | **Utiliser l'application en français ou en anglais** depuis le menu des paramètres. |
-| 🔄 | **Être averti des nouvelles versions et les installer automatiquement** sans rechercher ni remplacer manuellement l'exécutable. |
-| 🖥️ | **Réduire, restaurer ou quitter clairement l'application** depuis les paramètres ou par clic droit sur son icône dans la zone de notification Windows. |
+- `Fast (60 FPS)` prévoit environ 75 ms entre les clics.
+- `Balanced (30 FPS)` prévoit environ 120 ms.
+- `Stable (15 FPS)`, le réglage par défaut, conserve les 210 ms de la v0.7.0. Choisissez-le si un personnage manque des clics sur les objets.
+
+Pour passer au personnage précédent ou suivant, attribuez une touche, un bouton de souris ou un sens de défilement à chaque raccourci. La barre met le personnage sélectionné en surbrillance avant d’afficher sa fenêtre.
+
+### Utiliser `/travel` avec le meneur
+
+Quand la barre est ouverte, copiez une commande complète, par exemple `/travel 21,66` ou `/travel -2,-18`. La barre vérifie que le champ de discussion du meneur est vide avant d’y envoyer la commande. Si vous avez commencé un message, le brouillon reste intact. Si la barre ne peut pas vérifier le champ, elle ignore la commande. Pour réessayer, copiez-la à nouveau une fois le champ vide.
+
+### Régler la barre
+
+La couronne désigne le meneur. Les icônes indiquent les classes et la surbrillance signale la fenêtre active. Dans les paramètres, vous pouvez modifier l’orientation, la taille et la transparence de la barre, régler les raccourcis et choisir le français ou l’anglais. Vous pouvez aussi verrouiller la position de la barre ou l’ordre des personnages.
+
+Pour réduire la barre, ouvrez les paramètres. Un clic droit sur son icône dans la zone de notification Windows permet de la réafficher ou de la quitter.
 
 <p align="center">
   <img src="docs/images/toolbar-vertical.png" height="390" alt="Barre verticale avec chef de groupe et personnage actif" />
@@ -46,20 +51,18 @@ Passez au personnage précédent ou suivant avec une touche clavier, un bouton d
   <img src="docs/images/settings-window.png" height="390" alt="Fenêtre des paramètres de Dofus MultiCompte Enhancer" />
 </p>
 
-### Télécharger : portable ou installateur
+### Télécharger la version Windows
 
-Choisissez votre format depuis la [dernière Release](https://github.com/silverspy/Dofus-MultiCompte-Enhancer/releases/latest) :
+Les deux éditions incluent Python. Téléchargez celle qui vous convient depuis la [dernière version publiée](https://github.com/silverspy/Dofus-MultiCompte-Enhancer/releases/latest).
 
-| Version | Pour quel usage ? |
+| Fichier | Utilisation |
 |---|---|
-| **`Dofus-MultiCompte-Enhancer-Setup.exe` — recommandé** | Installation Windows classique optimisée pour un démarrage rapide, avec raccourcis dans le menu Démarrer et sur le Bureau, mises à jour intégrées et désinstalleur propre. Cette édition utilise le runtime Python officiel et des fichiers applicatifs séparés afin de réduire au maximum les faux positifs et les mises en quarantaine par Microsoft Defender. |
-| **`Dofus-MultiCompte-Enhancer-Portable.exe`** | Aucun installateur : placez cet exécutable où vous le souhaitez et lancez-le directement. Ce fichier autonome repose sur PyInstaller ; son format fortement empaqueté est plus susceptible de déclencher une détection heuristique erronée de l'antivirus. |
+| `Dofus-MultiCompte-Enhancer-Setup.exe` | L’installateur est recommandé pour un usage courant. Il crée les raccourcis du Bureau et du menu Démarrer, et permet de désinstaller la barre depuis Windows. |
+| `Dofus-MultiCompte-Enhancer-Portable.exe` | Placez le fichier dans le dossier de votre choix et ouvrez-le directement. |
 
-**Pour une utilisation normale, choisissez l'installateur.** Cette recommandation vise principalement à éviter que Windows Defender considère à tort l'application comme malveillante et place ses fichiers en quarantaine ; elle ne concerne pas seulement l'avertissement SmartScreen. Aucun format non signé ne peut garantir l'absence totale de faux positif, mais l'édition installée retire la principale source des détections rencontrées avec l'exécutable portable.
+L’édition installée sépare Python des fichiers de l’application. L’édition portable regroupe tout dans un seul exécutable avec PyInstaller, un format plus susceptible de déclencher une fausse alerte de Microsoft Defender. Windows peut aussi afficher un avertissement SmartScreen pour un téléchargement non signé.
 
-Aucune installation séparée de Python n'est nécessaire. Chaque build est testé et analysé par Microsoft Defender avant sa publication. GitHub calcule également l'empreinte SHA-256 des fichiers et fournit une attestation de provenance avec la Release. L'application ne possède actuellement pas de signature Authenticode publiquement reconnue : Windows peut donc encore afficher un avertissement SmartScreen distinct d'une détection antivirus.
-
-Les réglages et les personnages détectés sont enregistrés dans :
+La barre vérifie au démarrage si une mise à jour est disponible. Choisissez « Mettre à jour » pour l’installer ou « Plus tard » pour continuer à jouer. Les deux éditions enregistrent vos réglages et vos personnages dans le même dossier.
 
 ```text
 %LOCALAPPDATA%\Dofus MultiCompte Enhancer
@@ -67,7 +70,7 @@ Les réglages et les personnages détectés sont enregistrés dans :
 
 ### Développement et publication
 
-Prérequis : Windows et Python 3.12 ou plus récent.
+Utilisez Windows et Python 3.12. Exécutez ces commandes depuis la racine du dépôt.
 
 ```powershell
 python -m venv .venv
@@ -78,77 +81,78 @@ python -m PyInstaller --noconfirm --clean Dofus-MultiCompte-Enhancer.spec
 python -m PyInstaller --noconfirm --clean --distpath dist-installed --workpath build-installed Dofus-MultiCompte-Enhancer-Onedir.spec
 ```
 
-L'EXE portable est généré dans `dist\Dofus-MultiCompte-Enhancer.exe`. L'arborescence rapide utilisée par l'installateur est générée dans `dist-installed\Dofus-MultiCompte-Enhancer`. La pipeline Windows construit et publie automatiquement les deux distributions lors de l'envoi d'un tag `v*`.
+L’exécutable portable se trouve dans `dist\Dofus-MultiCompte-Enhancer.exe`. La dernière commande PyInstaller produit une distribution en dossier. Pour préparer l’installateur, remplacez cette dernière commande par `.\scripts\Build-InstalledRuntime.ps1`. Ce script copie l’application dans `dist-installed\app` et Python dans `dist-installed\runtime`.
 
-#### Signature Windows hors Store
+Quand vous poussez un tag `v*`, GitHub Actions exécute les tests, construit l’installateur avec Inno Setup et publie les deux éditions. Si Microsoft Defender est disponible, il analyse l’exécutable portable et l’exécutable Python de l’édition installée. GitHub fournit une empreinte SHA-256 et une attestation de provenance pour chaque fichier publié.
 
-La pipeline accepte un certificat Authenticode OV, EV ou Microsoft Artifact Signing exporté au format PFX. Configurez les secrets GitHub Actions `WINDOWS_CERTIFICATE_BASE64` et `WINDOWS_CERTIFICATE_PASSWORD` : l'EXE, l'installateur et le désinstalleur seront signés en SHA-256 et horodatés. Sans ces secrets, le build reste disponible mais non signé.
+#### Signer les exécutables
 
-Pour tester localement le processus avec un certificat auto-signé :
+Pour activer la signature Authenticode, encodez le certificat PFX en base64 et placez-le dans le secret GitHub Actions `WINDOWS_CERTIFICATE_BASE64`. Renseignez son mot de passe dans `WINDOWS_CERTIFICATE_PASSWORD`. GitHub Actions signe et horodate l’exécutable portable, l’installateur et le désinstalleur en SHA-256. Sans ces secrets, il publie les exécutables sans signature.
+
+Pour tester la signature en local, générez un certificat autosigné.
 
 ```powershell
 .\scripts\New-DevelopmentCodeSigningCertificate.ps1
 ```
 
-Le PFX est créé dans le dossier ignoré `certificates`. Ce certificat de développement ne donne aucune confiance publique à SmartScreen et ne doit jamais être publié.
+Le script écrit le PFX dans le dossier `certificates`, que Git ignore. Gardez ce fichier privé. Windows peut toujours afficher un avertissement SmartScreen avec ce certificat de test.
 
 ---
 
 ## English
 
-Control your Dofus accounts from one compact toolbar designed to sit discreetly beside the game interface. **Dofus MultiCompte Enhancer** handles repetitive setup so you can focus on playing: launch your team, build the group, switch characters, and mirror actions without manually juggling your windows.
+Dofus MultiCompte Enhancer is a Windows toolbar for playing several Dofus accounts at once. Use it to form a group, switch characters and repeat a click across your game windows.
 
-### Toolbar features
+### Launch your team and form a group
 
-#### 🚀 1. Auto-connect and automatic invitations
+Select your accounts in Ankama Launcher, then press Play, the green triangle on the toolbar. If you have both launchers, Play uses Ankama Launcher 2, even when the original launcher is already open. If you have only the original launcher, Play starts Dofus with it.
 
-Press Play to use the accounts selected in Ankama Launcher. If both launchers are installed, the toolbar prefers Ankama Launcher 2, even when the original launcher is already open. On the French Dofus 3.0 page, it looks for the green `JOUER` button above the game selector and to the left of the account selector. The original launcher uses its white Play button and account icon.
+When switching to Launcher 2, the toolbar asks the original launcher to quit. If the launcher stays in the notification area, use its tray menu to quit. Confirm the exit if prompted, then press Play again.
 
-The two launchers can block each other at startup. When switching to Launcher 2, Play asks the original launcher to quit and waits for it to exit. If it stays in the notification area or asks you to confirm because a game is running, finish that step in the launcher and press Play again.
+If your characters are already in the game, Play starts with group invitations. The toolbar reads each character's name from its window title. The leader invites the other characters, and the toolbar accepts each invitation in the recipient's window. It checks group membership before returning to the leader's window. An hourglass on a portrait means that character's invitation is still pending.
 
-When your characters are already in the game, Play starts with group invitations. The toolbar identifies characters by their window titles, accepts invitations from the group leader, and checks membership before returning to the leader's window. An hourglass on a portrait means the invitation is still pending.
+To find the button without clicking it, run `python app/ankama_launcher.py --dry-run --timeout 20` from the repository root. Add `--diagnostic play-check.png` to mark the detected point on a screenshot. On Launcher 2's French Dofus page, the green `JOUER` button sits above `Dofus 3.0` and left of `Compte principal`. The original launcher has a white Play button and an account icon.
 
-To check the selected launcher and button without starting Dofus, run `python app/ankama_launcher.py --dry-run --timeout 20`. Add `--diagnostic play-check.png` to save a screenshot with the detected point marked.
+### Mirror clicks and switch windows
 
-#### 🪞 2. Mirror your actions across every window
+Press your replication shortcut to mirror mouse clicks, scrolling and keystrokes. For each click, the toolbar moves the pointer to the same relative position in each window. It pauses for the game to register the hover, press and release. Keep the pointer steady until focus returns to the original window. Press the shortcut again to control one character at a time.
 
-Enable replication with your chosen shortcut. The toolbar mirrors clicks, scrolling, and keyboard input across your clients. For a click, it moves the pointer to the corresponding position in each window and gives the game time to register the hover, press, and release. Keep the pointer steady until focus returns to the original window. Press the shortcut again to return to individual control.
+Starting with v0.8.0, open Settings, choose a `Click speed` that suits your slowest Dofus client, then save. This setting applies to mouse buttons. The intervals below are the planned pauses between clicks on successive windows.
 
-#### ⚡ 3. Switch windows with instant visual feedback
+- `Fast (60 FPS)` allows about 75 ms between clicks.
+- `Balanced (30 FPS)` allows about 120 ms.
+- `Stable (15 FPS)`, the default, keeps the 210 ms interval from v0.7.0. Choose it if a character misses clicks on objects.
 
-Move to the previous or next character with a keyboard key, mouse button, or the wheel. The toolbar highlights your selection before bringing its window forward, so you always know where you are going without searching through the Windows taskbar.
+Assign a key, mouse button or wheel direction to switch to the previous or next character. The toolbar highlights the selected character before bringing its window forward.
 
-#### 4. Travel with the group leader
+### Travel with the group leader
 
-With the toolbar running, copy a complete command such as `/travel 21,66` or `/travel -2,-18`. The toolbar finds the configured leader's Dofus window and submits the command if its chat input is empty. If a draft is present or the input cannot be verified, the toolbar skips the command. Copy it again when the field is empty to retry.
+With the toolbar running, copy a complete command such as `/travel 21,66` or `/travel -2,-18`. The toolbar sends the command in the configured leader's window after checking that the chat field is empty. If the field contains a draft or the toolbar cannot read it, the toolbar skips the command. Copy the command again when the field is empty to retry.
 
-### An interface that stays within reach
+### Toolbar settings
 
-| | You can… |
-|:--:|---|
-| 👑 | **Spot your leader and active window instantly** through the crown, class icons, and immediate highlighting. |
-| ↔️ | **Choose a vertical or horizontal toolbar** to fit the available space around your Dofus interface. |
-| 🎨 | **Adjust scale and opacity** to keep the tool visible without covering the game. |
-| 🔒 | **Lock the toolbar or character icons** to prevent accidental movement while playing. |
-| 🎛️ | **Configure every shortcut** using your keyboard, mouse buttons, or wheel. |
-| 🌍 | **Use the application in French or English** from the settings panel. |
-| 🔄 | **Get notified about new releases and install them automatically** without manually finding or replacing the executable. |
-| 🖥️ | **Minimize, restore, or clearly quit the application** from Settings or by right-clicking its Windows notification-area icon. |
+The crown marks the group leader. Each icon shows the character's class, and the highlight shows which window is active. In Settings, you can change the toolbar's orientation, size and opacity, assign shortcuts, and choose French or English. You can also lock the toolbar's position or the order of the characters.
 
-### Download: portable or installer
+To minimize the toolbar, open Settings. To show it again or quit, right-click its icon in the Windows notification area.
 
-Choose a package from the [latest Release](https://github.com/silverspy/Dofus-MultiCompte-Enhancer/releases/latest):
+<p align="center">
+  <img src="docs/images/toolbar-vertical.png" height="390" alt="Vertical toolbar showing the group leader and active character" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/images/settings-window.png" height="390" alt="Dofus MultiCompte Enhancer settings" />
+</p>
 
-| Package | Best for |
+### Download for Windows
+
+Both editions include Python. Download the package you prefer from the [latest release](https://github.com/silverspy/Dofus-MultiCompte-Enhancer/releases/latest).
+
+| File | When to use it |
 |---|---|
-| **`Dofus-MultiCompte-Enhancer-Setup.exe` — recommended** | A standard per-user Windows installation optimized for fast startup, with Start Menu and Desktop shortcuts, integrated updates, and a clean uninstaller. This edition uses the official Python runtime and separate application files to minimize false positives and quarantines by Microsoft Defender. |
-| **`Dofus-MultiCompte-Enhancer-Portable.exe`** | No installer: place this executable anywhere and run it directly. This standalone file uses PyInstaller; its heavily bundled format is more likely to trigger an incorrect heuristic antivirus detection. |
+| `Dofus-MultiCompte-Enhancer-Setup.exe` | Choose the installer for everyday use. It creates Desktop and Start menu shortcuts. You can uninstall the toolbar through Windows. |
+| `Dofus-MultiCompte-Enhancer-Portable.exe` | Place the file in the folder of your choice and run it directly. |
 
-**Choose the installer for normal use.** This recommendation primarily aims to prevent Windows Defender from incorrectly classifying the application as malicious and quarantining its files; it is not merely about the SmartScreen warning. No unsigned distribution can guarantee that a false positive will never occur, but the installed edition removes the main source of the detections encountered with the portable executable.
+The installed edition keeps Python separate from the application files. The portable edition uses PyInstaller to bundle everything into one executable, which is more likely to trigger a false alert from Microsoft Defender. Windows may also show a SmartScreen warning for an unsigned download.
 
-No separate Python installation is required. Every build is tested and scanned with Microsoft Defender before release. GitHub also computes the files' SHA-256 digests and provides a provenance attestation with the Release. The application does not currently have a publicly trusted Authenticode signature, so Windows may still show a SmartScreen warning, which is separate from an antivirus detection.
-
-Settings and detected characters are stored in:
+The toolbar checks for updates at startup. Choose `Update now` to install a release or `Later` to keep playing. Both editions save your settings and character list in the same folder.
 
 ```text
 %LOCALAPPDATA%\Dofus MultiCompte Enhancer
@@ -156,7 +160,7 @@ Settings and detected characters are stored in:
 
 ### Development and releases
 
-Requirements: Windows and Python 3.12 or newer.
+Use Windows and Python 3.12 for a release build. Run the following commands from the repository root.
 
 ```powershell
 python -m venv .venv
@@ -167,19 +171,21 @@ python -m PyInstaller --noconfirm --clean Dofus-MultiCompte-Enhancer.spec
 python -m PyInstaller --noconfirm --clean --distpath dist-installed --workpath build-installed Dofus-MultiCompte-Enhancer-Onedir.spec
 ```
 
-The portable EXE is generated at `dist\Dofus-MultiCompte-Enhancer.exe`. The fast application tree used by the installer is generated at `dist-installed\Dofus-MultiCompte-Enhancer`. The Windows pipeline builds and publishes both distributions automatically when a `v*` tag is pushed.
+The portable build writes `dist\Dofus-MultiCompte-Enhancer.exe`. The last PyInstaller command builds the optional folder distribution. To prepare the installer, skip that last command and run `.\scripts\Build-InstalledRuntime.ps1`. The script copies the application to `dist-installed\app` and Python to `dist-installed\runtime`.
 
-#### Windows signing for non-Store distribution
+When you push a `v*` tag, GitHub Actions runs the tests, builds the installer with Inno Setup and publishes both editions. When available, Microsoft Defender scans the portable executable and the installed edition's Python executable. GitHub provides a SHA-256 digest and a build provenance attestation for each package.
 
-The pipeline accepts an OV, EV, or Microsoft Artifact Signing Authenticode certificate exported as a PFX. Configure the GitHub Actions secrets `WINDOWS_CERTIFICATE_BASE64` and `WINDOWS_CERTIFICATE_PASSWORD`; the application EXE, installer, and uninstaller are then SHA-256 signed and timestamped. Builds remain available but unsigned when those secrets are absent.
+#### Sign Windows packages
 
-For a local signing-flow test with a self-signed certificate:
+For Authenticode signing, encode the PFX certificate in base64 and store it in the GitHub Actions secret `WINDOWS_CERTIFICATE_BASE64`. Store the password in `WINDOWS_CERTIFICATE_PASSWORD`. The workflow signs and timestamps the portable executable, installer and uninstaller using SHA-256. Without these secrets, the workflow publishes unsigned packages.
+
+To test signing locally, generate a self-signed certificate.
 
 ```powershell
 .\scripts\New-DevelopmentCodeSigningCertificate.ps1
 ```
 
-The PFX is created in the ignored `certificates` directory. This development certificate provides no public SmartScreen trust and must never be published.
+The script writes the PFX to the Git-ignored `certificates` directory. Keep it private. A self-signed certificate does not establish public SmartScreen trust.
 
 ## Avertissement / Disclaimer
 

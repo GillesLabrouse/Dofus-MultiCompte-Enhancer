@@ -182,6 +182,30 @@ def test_wheel_keeps_its_signed_delta_without_button_delay(team, msg, flag, delt
     assert desktop.foreground == SOURCE and desktop.cursor == (320, 360)
 
 
+@pytest.mark.parametrize("speed, fps, interval", [
+    ("fast", 60, 0.075), ("balanced", 30, 0.120), ("stable", 15, 0.210),
+])
+def test_click_speed_sets_the_interval_between_successful_replicas(team, monkeypatch, speed, fps, interval):
+    panel, desktop = team
+    panel.config_data["click_speed"] = speed
+    desktop.frame_rate = fps
+    releases = []
+    emit = desktop.mouse_event
+
+    def record_release(flags, x, y, data, extra):
+        emit(flags, x, y, data, extra)
+        if flags == panel_app.MOUSEEVENTF_LEFTUP:
+            releases.append(desktop.now)
+
+    monkeypatch.setattr(desktop, "mouse_event", record_release)
+    for msg in (panel_app.WM_LBUTTONDOWN, panel_app.WM_LBUTTONUP):
+        panel.mirror_mouse_event("left", msg, *desktop.cursor, 0)
+    panel.replay_mouse_action(panel.broadcast_actions.get_nowait())
+    assert desktop.clicks == {handle: 1 for handle in TARGETS}
+    assert releases == pytest.approx([interval, 2 * interval, 3 * interval])
+    assert desktop.foreground == SOURCE and desktop.cursor == (320, 360)
+
+
 @pytest.mark.parametrize("scenario", ["overlay_at_press", "overlay_at_release", "outside",
                                       "no_press", "replay_in_progress", "control"])
 def test_unowned_or_incomplete_click_never_enters_replay_queue(team, scenario):

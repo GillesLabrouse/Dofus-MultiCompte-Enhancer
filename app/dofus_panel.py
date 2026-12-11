@@ -35,7 +35,9 @@ from chat_vision import (
     window_owns_screen_point,
 )
 from localization import INPUT_NAME_EN, LANGUAGE_LABELS, TRANSLATIONS, translate
-from panel_settings import DEFAULT_CONFIG, load_json, load_panel_config, save_json
+from panel_settings import (
+    CLICK_SPEED_PRESETS, DEFAULT_CONFIG, load_json, load_panel_config, normalize_click_speed, save_json,
+)
 from travel_clipboard import TravelClipboard
 from updater import ReleaseInfo, fetch_latest_release, is_newer_release, launch_update
 
@@ -60,8 +62,6 @@ PANEL_DIAGNOSTICS_PATH = DATA_DIR / "panel-diagnostics.log"
 MINIMUM_VISIBLE_PROFILES = 2
 WORKFLOW_DONE_PREFIX = "__WORKFLOW_DONE__:"
 CLICK_DRAG_THRESHOLD = 4
-# Allow a 15 FPS client to sample each hover, press and release.
-BROADCAST_CLICK_PHASE = 0.070
 BROADCAST_WHEEL_SOURCE_SETTLE = 0.006
 BROADCAST_WHEEL_TARGET_SETTLE = 0.001
 BROADCAST_WHEEL_DISPATCH_SETTLE = 0.004
@@ -390,6 +390,7 @@ class SettingsVariables:
     previous: tk.StringVar
     following: tk.StringVar
     broadcast: tk.StringVar
+    click_speed: tk.StringVar
     leader: tk.StringVar
     opacity: tk.DoubleVar
     position_locked: tk.BooleanVar
@@ -404,12 +405,14 @@ class SettingsVariables:
         panel: "DofusPanel",
     ) -> "SettingsVariables":
         config = panel.config_data
+        click_speed = normalize_click_speed(config.get("click_speed"))
         return cls(
             orientation=tk.StringVar(master, value=str(config["orientation"])),
             language=tk.StringVar(master, value=LANGUAGE_LABELS[panel.language()]),
             previous=tk.StringVar(master, value=str(config["previous_key"])),
             following=tk.StringVar(master, value=str(config["next_key"])),
             broadcast=tk.StringVar(master, value=str(config["broadcast_key"])),
+            click_speed=tk.StringVar(master, value=CLICK_SPEED_PRESETS[click_speed][0]),
             leader=tk.StringVar(master, value=str(config["leader"])),
             opacity=tk.DoubleVar(master, value=float(config["opacity"])),
             position_locked=tk.BooleanVar(
@@ -438,6 +441,10 @@ class SettingsVariables:
             "previous_key": self.previous.get(),
             "next_key": self.following.get(),
             "broadcast_key": self.broadcast.get(),
+            "click_speed": next(
+                (speed for speed, (label, _) in CLICK_SPEED_PRESETS.items() if label == self.click_speed.get()),
+                DEFAULT_CONFIG["click_speed"],
+            ),
             "leader": self.leader.get(),
             "opacity": self.opacity.get(),
             "language": language,
@@ -2359,7 +2366,9 @@ class DofusPanel:
     def replay_mouse_action(self, action: BroadcastMouseAction) -> None:
         """Replay a physical click on each client, then restore the source."""
         buttons = BUTTON_REPLAY_FLAGS.get(action.message_id)
-        time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_SOURCE_SETTLE)
+        speed = normalize_click_speed(self.config_data.get("click_speed"))
+        click_phase = CLICK_SPEED_PRESETS[speed][1]
+        time.sleep(click_phase if buttons else BROADCAST_WHEEL_SOURCE_SETTLE)
         original_cursor = POINT()
         if (user32.GetForegroundWindow() != action.source
                 or not user32.GetCursorPos(ctypes.byref(original_cursor))):
@@ -2394,7 +2403,7 @@ class DofusPanel:
                 if not move_replay_pointer(point.x, point.y):
                     continue
                 placed = (point.x, point.y)
-                time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_TARGET_SETTLE)
+                time.sleep(click_phase if buttons else BROADCAST_WHEEL_TARGET_SETTLE)
                 if (not self.broadcast_enabled or user32.GetForegroundWindow() != handle
                         or not user32.GetCursorPos(ctypes.byref(pointer))
                         or (pointer.x, pointer.y) != placed):
@@ -2407,7 +2416,7 @@ class DofusPanel:
                     data = (action.mouse_data >> 16) & 0xFFFF if action.message_id == WM_XBUTTONUP else 0
                     user32.mouse_event(down, 0, 0, data, 0)
                     try:
-                        time.sleep(BROADCAST_CLICK_PHASE)
+                        time.sleep(click_phase)
                     finally:
                         user32.mouse_event(up, 0, 0, data, 0)
                 else:
@@ -2420,7 +2429,7 @@ class DofusPanel:
                     user32.mouse_event(flag, 0, 0, ctypes.c_uint32(delta).value, 0)
 
                 # The client must consume the release before the next focus change.
-                time.sleep(BROADCAST_CLICK_PHASE if buttons else BROADCAST_WHEEL_DISPATCH_SETTLE)
+                time.sleep(click_phase if buttons else BROADCAST_WHEEL_DISPATCH_SETTLE)
                 if not user32.GetCursorPos(ctypes.byref(pointer)) or (pointer.x, pointer.y) != placed:
                     break
         finally:
@@ -2785,7 +2794,7 @@ class DofusPanel:
             except tk.TclError:
                 pass
             self.settings_dialog = None
-        dialog_height = 528
+        dialog_height = 566
         original_opacity = float(self.root.attributes("-alpha"))
         original_ui_scale = self.ui_scale()
         desired_x = self.root.winfo_x() + 35
@@ -2850,8 +2859,9 @@ class DofusPanel:
         fields = [
             (1, self.t("layout"), variables.orientation, ["vertical", "horizontal"]),
             (2, self.t("language"), variables.language, list(LANGUAGE_LABELS.values())),
+            (6, "Click speed", variables.click_speed, [label for label, _ in CLICK_SPEED_PRESETS.values()]),
             (
-                6,
+                7,
                 self.t("group_leader"),
                 variables.leader,
                 [player.pseudo for player in self.players],
@@ -2866,7 +2876,7 @@ class DofusPanel:
                 label_container, text=label.upper(), bg=BG, fg=MUTED,
                 font=("Segoe UI Semibold", 8),
             ).pack(side="left")
-            if row == 6:
+            if variable is variables.leader:
                 DofusInfoTip(
                     label_container,
                     self.t("group_leader_info"),
@@ -2923,10 +2933,10 @@ class DofusPanel:
         tk.Label(
             dialog, text=self.t("lock"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
-        ).grid(row=7, column=0, padx=(12, 7), pady=7, sticky="w")
+        ).grid(row=8, column=0, padx=(12, 7), pady=7, sticky="w")
 
         lock_options = tk.Frame(dialog, bg=BG)
-        lock_options.grid(row=7, column=1, padx=(5, 12), pady=7, sticky="ew")
+        lock_options.grid(row=8, column=1, padx=(5, 12), pady=7, sticky="ew")
         lock_options.grid_columnconfigure(0, weight=1)
         lock_options.grid_columnconfigure(1, weight=1)
         for column, text, variable in (
@@ -2940,15 +2950,15 @@ class DofusPanel:
         tk.Label(
             dialog, text=self.t("play_button"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
-        ).grid(row=8, column=0, padx=(12, 7), pady=7, sticky="w")
+        ).grid(row=9, column=0, padx=(12, 7), pady=7, sticky="w")
         DofusCheckBox(
             dialog, text=self.t("enabled"), variable=variables.play_button_enabled,
-        ).grid(row=8, column=1, padx=(5, 12), pady=7, sticky="w")
+        ).grid(row=9, column=1, padx=(5, 12), pady=7, sticky="w")
 
         tk.Label(
             dialog, text=self.t("scale"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
-        ).grid(row=9, column=0, padx=(12, 7), pady=7, sticky="w")
+        ).grid(row=10, column=0, padx=(12, 7), pady=7, sticky="w")
 
         def preview_scale(value: str) -> None:
             self.config_data["ui_scale"] = min(1.50, max(0.70, float(value)))
@@ -2957,13 +2967,13 @@ class DofusPanel:
         DofusSlider(
             dialog, from_=0.70, to=1.50, resolution=0.05,
             variable=variables.ui_scale, command=preview_scale,
-        ).grid(row=9, column=1, padx=(5, 12), pady=3, sticky="ew")
+        ).grid(row=10, column=1, padx=(5, 12), pady=3, sticky="ew")
 
         tk.Label(
             dialog, text=self.t("opacity"), bg=BG, fg=MUTED,
             font=("Segoe UI Semibold", 8),
         ).grid(
-            row=10, column=0, padx=(12, 7), pady=7, sticky="w"
+            row=11, column=0, padx=(12, 7), pady=7, sticky="w"
         )
         def preview_opacity(value: str) -> None:
             alpha = min(1.0, max(0.40, float(value)))
@@ -2973,7 +2983,7 @@ class DofusPanel:
         DofusSlider(
             dialog, from_=0.40, to=1.0, resolution=0.01,
             variable=variables.opacity, command=preview_opacity,
-        ).grid(row=10, column=1, padx=(5, 12), pady=3, sticky="ew")
+        ).grid(row=11, column=1, padx=(5, 12), pady=3, sticky="ew")
 
         def apply_settings() -> None:
             if capture.active:
@@ -2991,12 +3001,12 @@ class DofusPanel:
             foreground=TEXT,
         )
         save_button.grid(
-            row=11, column=0, columnspan=2, padx=12, pady=(9, 5),
+            row=12, column=0, columnspan=2, padx=12, pady=(9, 5),
             ipady=3, sticky="ew",
         )
 
         action_row = tk.Frame(dialog, bg=BG)
-        action_row.grid(row=12, column=0, columnspan=2, padx=12, pady=(2, 4), sticky="ew")
+        action_row.grid(row=13, column=0, columnspan=2, padx=12, pady=(2, 4), sticky="ew")
         action_row.grid_columnconfigure(0, weight=1)
         action_row.grid_columnconfigure(1, weight=1)
 

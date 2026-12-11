@@ -8,6 +8,13 @@ from pathlib import Path
 from typing import Any
 
 
+# Labels describe the client frame rate supported by each per-phase delay.
+CLICK_SPEED_PRESETS = {
+    "fast": ("Fast (60 FPS)", 0.025),
+    "balanced": ("Balanced (30 FPS)", 0.040),
+    "stable": ("Stable (15 FPS)", 0.070),
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "language": "fr",
     "orientation": "vertical",
@@ -20,6 +27,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "previous_key": "F7",
     "next_key": "F8",
     "broadcast_key": "F9",
+    "click_speed": "stable",
     "leader": "",
     "classes": {},
     "x": 24,
@@ -36,12 +44,19 @@ def load_json(path: Path, fallback: dict[str, Any]) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else deepcopy(fallback)
 
 
+def normalize_click_speed(value: object) -> str:
+    if isinstance(value, str) and value in CLICK_SPEED_PRESETS:
+        return value
+    return DEFAULT_CONFIG["click_speed"]
+
+
 def load_panel_config(path: Path) -> dict[str, Any]:
     """Merge saved values onto fresh defaults without sharing nested state."""
     config = deepcopy(DEFAULT_CONFIG)
     config.update(load_json(path, {}))
     if not isinstance(config.get("classes"), dict):
         config["classes"] = {}
+    config["click_speed"] = normalize_click_speed(config["click_speed"])
     return config
 
 
